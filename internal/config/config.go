@@ -1,0 +1,184 @@
+// Package config 从环境变量加载并校验服务配置。
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Liyu199808/compu-platform/internal/domain"
+)
+
+// SMTPConfig 是邮件通知的可选配置；Host 为空时不发送邮件。
+type SMTPConfig struct {
+	Host     string
+	Port     int
+	Username string
+	Password string
+	From     string
+}
+
+// Config 是服务运行所需的全部配置。
+type Config struct {
+	Port            int
+	DBPath          string
+	Nodes           []domain.Node
+	AdminInviteCode string
+	CookieSecure    bool
+	SessionTTL      time.Duration
+	BcryptCost      int
+	PublicOrigin    string
+	SMTP            SMTPConfig
+}
+
+// Load 从环境变量读取配置并校验；未设置的变量使用默认值。
+func Load() (*Config, error) {
+	port, err := intEnv("PORT", 8080)
+	if err != nil {
+		return nil, err
+	}
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("PORT 必须在 1 到 65535 之间，当前为 %d", port)
+	}
+
+	nodes, err := parseNodes(stringEnv("GPU_NODES", "node-a:4,node-b:2"))
+	if err != nil {
+		return nil, err
+	}
+
+	cookieSecure, err := boolEnv("COOKIE_SECURE", false)
+	if err != nil {
+		return nil, err
+	}
+
+	ttl, err := durationEnv("SESSION_TTL", 168*time.Hour)
+	if err != nil {
+		return nil, err
+	}
+	if ttl <= 0 {
+		return nil, fmt.Errorf("SESSION_TTL 必须大于 0，当前为 %s", ttl)
+	}
+
+	bcryptCost, err := intEnv("BCRYPT_COST", 12)
+	if err != nil {
+		return nil, err
+	}
+	if bcryptCost < 4 || bcryptCost > 31 {
+		return nil, fmt.Errorf("BCRYPT_COST 必须在 4 到 31 之间，当前为 %d", bcryptCost)
+	}
+
+	smtpPort, err := intEnv("SMTP_PORT", 587)
+	if err != nil {
+		return nil, err
+	}
+	if smtpPort < 1 || smtpPort > 65535 {
+		return nil, fmt.Errorf("SMTP_PORT 必须在 1 到 65535 之间，当前为 %d", smtpPort)
+	}
+
+	return &Config{
+		Port:            port,
+		DBPath:          stringEnv("DB_PATH", "data/platform.db"),
+		Nodes:           nodes,
+		AdminInviteCode: os.Getenv("ADMIN_INVITE_CODE"),
+		CookieSecure:    cookieSecure,
+		SessionTTL:      ttl,
+		BcryptCost:      bcryptCost,
+		PublicOrigin:    os.Getenv("PUBLIC_ORIGIN"),
+		SMTP: SMTPConfig{
+			Host:     os.Getenv("SMTP_HOST"),
+			Port:     smtpPort,
+			Username: os.Getenv("SMTP_USERNAME"),
+			Password: os.Getenv("SMTP_PASSWORD"),
+			From:     os.Getenv("SMTP_FROM"),
+		},
+	}, nil
+}
+
+// stringEnv 读取字符串环境变量；空值视为未设置并返回默认值。
+func stringEnv(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// intEnv 读取整数环境变量。
+func intEnv(key string, fallback int) (int, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s 必须是整数，当前为 %q", key, raw)
+	}
+	return v, nil
+}
+
+// boolEnv 读取布尔环境变量。
+func boolEnv(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("%s 必须是布尔值，当前为 %q", key, raw)
+	}
+	return v, nil
+}
+
+// durationEnv 读取 Go duration 格式的环境变量。
+func durationEnv(key string, fallback time.Duration) (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s 必须是合法时长（如 168h），当前为 %q", key, raw)
+	}
+	return v, nil
+}
+
+// parseNodes 解析形如 "node-a:4,node-b:2" 的节点配置。
+func parseNodes(raw string) ([]domain.Node, error) {
+	parts := strings.Split(raw, ",")
+	nodes := make([]domain.Node, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			return nil, fmt.Errorf("GPU_NODES 中存在空项：%q", raw)
+		}
+
+		name, countRaw, ok := strings.Cut(item, ":")
+		name = strings.TrimSpace(name)
+		countRaw = strings.TrimSpace(countRaw)
+		if !ok || name == "" || countRaw == "" {
+			return nil, fmt.Errorf("GPU_NODES 项格式应为 name:count，当前为 %q", item)
+		}
+		if _, exists := seen[name]; exists {
+			return nil, fmt.Errorf("GPU_NODES 中节点名重复：%q", name)
+		}
+
+		count, err := strconv.Atoi(countRaw)
+		if err != nil {
+			return nil, fmt.Errorf("节点 %q 的 GPU 数量必须是整数，当前为 %q", name, countRaw)
+		}
+		if count < 0 {
+			return nil, fmt.Errorf("节点 %q 的 GPU 数量不能为负数，当前为 %d", name, count)
+		}
+
+		seen[name] = struct{}{}
+		nodes = append(nodes, domain.Node{Name: name, TotalGPUs: count})
+	}
+
+	if len(nodes) == 0 {
+		return nil, fmt.Errorf("GPU_NODES 不能为空")
+	}
+	return nodes, nil
+}

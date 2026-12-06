@@ -1,0 +1,21 @@
+# 运行时数据与本地配置
+data/
+.env
+
+# 前端依赖与构建产物
+web/node_modules/
+web/dist/
+
+# 构建产物
+bin/
+
+# SQLite 临时文件
+*.db-wal
+*.db-shm
+
+# 面试题目，不提交到公开仓库
+require_docx.md
+
+# 系统与测试产物
+.DS_Store
+coverage.out
