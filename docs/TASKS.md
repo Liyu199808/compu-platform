@@ -33,8 +33,11 @@
 ### 0.3 worktree 操作手册
 
 ```bash
-# 在仓库根目录（CompuPlatform）执行
-git worktree add ../compu-wt-auth -b feat/auth-accounts main
+# 在仓库根目录（CompuPlatform）执行；有远程时先 fetch，基于最新 origin/main 建
+git fetch origin
+git worktree add ../compu-wt-auth -b feat/auth-accounts origin/main
+# 还没有远程仓库时（T0 阶段）用本地 main：
+# git worktree add ../compu-wt-auth -b feat/auth-accounts main
 cd ../compu-wt-auth
 
 # 每个 worktree 必须用独立的端口和数据库，避免互相踩
@@ -620,14 +623,69 @@ docker compose down
 
 ## 5. 新窗口执行模板
 
-开新 Claude 会话时，把下面这段作为第一条消息：
+### 5.1 基础模板
+
+开新 Claude 会话时，把下面这段作为第一条消息，并按 5.2 的表填空：
 
 ```text
 你在 CompuPlatform 仓库的 worktree 中工作。
-先读 docs/DESIGN.md 的 §<相关章节> 和 docs/TASKS.md 的 <任务编号> 任务卡。
+开工前先执行 git branch --show-current 和 git log --oneline -3，确认当前在任务分支、且基于最新 main；不对就停下来。
+先读 docs/DESIGN.md 的 §<相关章节>，再读 docs/TASKS.md 的 <任务编号> 任务卡、§2 契约清单、§4 完成定义。
 严格遵守任务卡的文件所有权，不要修改其他文件；不要改动 docs/DESIGN.md 的契约。
 完成后运行任务卡"验收"一节的命令，并列出新增的测试。
 如果发现契约需要变更，停下来说明原因，不要自行修改接口。
+```
+
+### 5.2 每个任务怎么填
+
+`<任务编号>` 就填第一列的编号；`§<相关章节>` 填第三列。**只读列出的章节，不要整份 DESIGN 都读**，避免上下文膨胀。
+
+| 任务 | 任务卡标题 | DESIGN 必读章节 | 一句话提醒 |
+|---|---|---|---|
+| T0 | T0 · 基础骨架与契约 | §0、§0.1、§2.1、§3、§7.4 | 只建骨架，不写业务；契约以 TASKS §2 为准 |
+| T1 | T1 · 认证后端 | §2.1、§3.3、§4.3、§7.1、§7.3、§7.4 | 只填 `routes_auth.go`，不改 `router.go` |
+| T2 | T2 · 调度器与执行器 | §4、§5、§6.1、§6.4 | 只依赖窄接口，不碰 HTTP/DB 实现 |
+| T3 | T3 · 前端骨架与登录注册 | §7.1、§7.4、§8.1、§8.2 | 只做登录/注册 + 应用壳，不做仪表盘 |
+| T4 | T4 · 任务服务与 API | §3、§4、§5、§7.2、§7.3、§7.5 | 状态变更只能走 `ApplyTransition` |
+| T4b | T4b · 并发/幂等/恢复测试 | §6.2、§6.4、§6.5、§9 | 只加测试；业务 bug 单独开 `fix/*` |
+| T5 | T5 · 仪表盘前端 | §7.2、§7.5、§8.1、§8.2、§8.3 | 不接 SSE、不做通知 |
+| T6 | T6 · SSE 与通知后端 | §6.1、§7.2、§7.5、§8.4 | 事件按 owner 过滤；只在 CAS 成功后通知 |
+| T7 | T7 · 前端实时刷新与通知 | §8.2、§8.3、§8.4 | 快照 diff 去重；声音需用户手势解锁 |
+| T8 | T8 · Docker 交付 | §0.1、§13 | 不改应用代码；密钥不进镜像 |
+| T9a | T9a · Kubernetes 设计文档 | §10 | 独立任务，可最先写 |
+| T9b | T9b · README 与说明文档 | §0、§9、§11、§12、§13 | 全部任务合并后再写 |
+| T10 | T10 · 集成加固与发布 | §6、§9、§13、§14 | 串行收尾，跑清洁克隆 |
+| T11 | T11 · GitHub Actions | §9 | 只加 `.github/workflows/**` |
+
+### 5.3 填好的示例
+
+**T1 认证后端**：
+
+```text
+你在 CompuPlatform 仓库的 worktree 中工作。
+先读 docs/DESIGN.md 的 §2.1、§3.3、§4.3、§7.1、§7.3、§7.4，再读 docs/TASKS.md 的 T1 任务卡、§2 契约清单、§4 完成定义。
+严格遵守任务卡的文件所有权，不要修改其他文件；不要改动 docs/DESIGN.md 的契约。
+完成后运行任务卡"验收"一节的命令，并列出新增的测试。
+如果发现契约需要变更，停下来说明原因，不要自行修改接口。
+```
+
+**T6 SSE 与通知后端**：
+
+```text
+你在 CompuPlatform 仓库的 worktree 中工作。
+先读 docs/DESIGN.md 的 §6.1、§7.2、§7.5、§8.4，再读 docs/TASKS.md 的 T6 任务卡、§2 契约清单、§4 完成定义。
+严格遵守任务卡的文件所有权，不要修改其他文件；不要改动 docs/DESIGN.md 的契约。
+完成后运行任务卡"验收"一节的命令，并列出新增的测试。
+如果发现契约需要变更，停下来说明原因，不要自行修改接口。
+```
+
+**T4b 并发/恢复测试**（只加测试，最容易越界）：
+
+```text
+你在 CompuPlatform 仓库的 worktree 中工作。
+先读 docs/DESIGN.md 的 §6.2、§6.4、§6.5、§9，再读 docs/TASKS.md 的 T4b 任务卡、§4 完成定义。
+本任务只新增测试文件，不修改任何业务代码；发现 bug 先在报告里列出，不要顺手修。
+完成后运行 go test ./internal/... -race -run 'Concurrent|Recovery|Idempotent' -v，并列出新增用例。
 ```
 
 ---
