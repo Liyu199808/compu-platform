@@ -1,0 +1,80 @@
+:root {
+  color-scheme: light dark;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+
+  --color-bg: #f4f6fb;
+  --color-surface: #ffffff;
+  --color-surface-muted: #eef1f7;
+  --color-border: #d7dde9;
+  --color-border-strong: #b9c2d3;
+  --color-text: #18223a;
+  --color-text-muted: #5a6780;
+
+  --color-primary: #2455c3;
+  --color-primary-hover: #1b45a5;
+  --color-primary-contrast: #ffffff;
+  --color-focus: #6f96ff;
+  --color-focus-ring: rgb(36 85 195 / 20%);
+
+  --color-danger: #b42318;
+  --color-danger-bg: #fef3f2;
+  --color-danger-border: #f4c7c3;
+  --color-success: #067647;
+  --color-success-bg: #ecfdf3;
+  --color-warning: #b54708;
+  --color-warning-bg: #fffaeb;
+  --color-info: #175cd3;
+  --color-info-bg: #eff8ff;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 18px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 40px;
+
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 8%);
+  --shadow-md: 0 8px 24px rgb(16 24 40 / 10%);
+  --shadow-lg: 0 24px 60px rgb(16 24 40 / 16%);
+
+  --transition: 150ms ease;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #0e1421;
+    --color-surface: #161e2e;
+    --color-surface-muted: #1d2739;
+    --color-border: #2a3548;
+    --color-border-strong: #3b4860;
+    --color-text: #e8edf7;
+    --color-text-muted: #9aa8c0;
+
+    --color-primary: #6f96ff;
+    --color-primary-hover: #8aa9ff;
+    --color-primary-contrast: #0e1421;
+    --color-focus: #8aa9ff;
+    --color-focus-ring: rgb(111 150 255 / 28%);
+
+    --color-danger: #ff9b93;
+    --color-danger-bg: #3a1d1c;
+    --color-danger-border: #5c2a27;
+    --color-success: #6ce9a6;
+    --color-success-bg: #123123;
+    --color-warning: #fdb022;
+    --color-warning-bg: #3a2a10;
+    --color-info: #84caff;
+    --color-info-bg: #14263d;
+
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+    --shadow-md: 0 8px 24px rgb(0 0 0 / 45%);
+    --shadow-lg: 0 24px 60px rgb(0 0 0 / 55%);
+  }
+}
