@@ -207,6 +207,54 @@ func (s *TaskService) CompleteSystem(ctx context.Context, taskID string) error {
 	return nil
 }
 
+// FailSystem 供执行器在真实工作负载失败时调用：只把 RUNNING 任务原子地转为
+// COMPLETED 并写入 fail_reason。任务不存在或已处于终止态时视为幂等成功；
+// 成功后触发一次调度，释放 GPU（DESIGN §10 第 4 点：Failed → COMPLETED(fail_reason)）。
+func (s *TaskService) FailSystem(ctx context.Context, taskID, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "Unknown"
+	}
+
+	for range 3 {
+		current, err := s.store.GetTask(ctx, taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("读取待失败系统任务失败：%w", err)
+		}
+		if current.Task.Status != domain.TaskRunning {
+			// 已被用户完成/取消，或从未运行：无需任何副作用。
+			return nil
+		}
+
+		now := s.now()
+		applied, err := s.store.ApplyTransition(ctx, domain.Transition{
+			TaskID:     taskID,
+			From:       domain.TaskRunning,
+			To:         domain.TaskCompleted,
+			FinishedAt: &now,
+			FailReason: &reason,
+			Event: domain.TaskEvent{
+				TaskID:    taskID,
+				Type:      "COMPLETED",
+				Detail:    "system 失败：" + reason,
+				CreatedAt: now,
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("系统失败回写任务失败：%w", err)
+		}
+		if applied {
+			s.runScheduler(ctx)
+			return nil
+		}
+		// CAS 失败说明状态刚被并发改写，重读后按终止态返回。
+	}
+	return nil
+}
+
 // Get 返回单个任务与事件时间线；越权按 404 处理。
 func (s *TaskService) Get(ctx context.Context, actor *domain.User, taskID string) (*TaskView, error) {
 	current, err := s.store.GetTask(ctx, taskID)

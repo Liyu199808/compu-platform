@@ -69,10 +69,9 @@ func (n *CompositeNotifier) TaskCompleted(_ context.Context, task domain.Task, u
 }
 
 // CompletionMessage 生成完成通知邮件的主题与正文。
-// 主题中的任务名会清洗 CR/LF，避免邮件头注入。
+// 任务带 fail_reason 时按失败通知生成；主题中的任务名会清洗 CR/LF，避免邮件头注入。
 func CompletionMessage(task domain.Task) (subject, body string) {
 	name := sanitizeHeader(task.Name)
-	subject = "[CompuPlatform] 任务已完成：" + name
 
 	node := "未分配"
 	if task.NodeName != nil && *task.NodeName != "" {
@@ -83,6 +82,16 @@ func CompletionMessage(task domain.Task) (subject, body string) {
 		finished = task.FinishedAt.UTC().Truncate(time.Second).Format(time.RFC3339)
 	}
 
+	if task.FailReason != nil {
+		subject = "[CompuPlatform] 任务失败：" + name
+		body = fmt.Sprintf(
+			"任务失败。\n\n名称：%s\nID：%s\nGPU 数量：%d\n节点：%s\n失败原因：%s\n结束时间：%s\n",
+			name, task.ID, task.GPUCount, node, *task.FailReason, finished,
+		)
+		return subject, body
+	}
+
+	subject = "[CompuPlatform] 任务已完成：" + name
 	body = fmt.Sprintf(
 		"任务已完成。\n\n名称：%s\nID：%s\nGPU 数量：%d\n节点：%s\n完成时间：%s\n",
 		name, task.ID, task.GPUCount, node, finished,

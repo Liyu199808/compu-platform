@@ -129,6 +129,9 @@ func (h *NotifyHook) onTransition(ctx context.Context, tr domain.Transition) {
 		if tr.FinishedAt != nil {
 			task.FinishedAt = tr.FinishedAt
 		}
+		if tr.FailReason != nil {
+			task.FailReason = tr.FailReason
+		}
 		h.notifyTask(ctx, task)
 	}
 

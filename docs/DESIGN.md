@@ -291,12 +291,14 @@ CREATE TABLE schema_migrations (
 ### 4.2 原子转移（防重复释放的核心）
 
 ```sql
-UPDATE tasks SET status=?, finished_at=?
+UPDATE tasks SET status=?, finished_at=?, fail_reason=COALESCE(?, fail_reason)
 WHERE id=? AND status='RUNNING';
 ```
 
 - `RowsAffected = 1`：本次真的完成了转移，才写事件、才触发调度、才发通知。
 - `RowsAffected = 0`：状态已被并发改掉。读回当前状态，按转移表返回 200（幂等）或 409。
+- `fail_reason` 只在真实工作负载失败（`RUNNING → COMPLETED` 且带原因）时写入；
+  成功/取消传 `NULL`，`COALESCE` 保证不清空已有值。
 - 释放不是显式操作，而是"状态变为非 RUNNING 后聚合值自然减少" → **两条完成请求同时到达也只有一条 UPDATE 成功**。
 
 ### 4.3 操作人与权限
@@ -556,7 +558,7 @@ SSE 事件：
 4. **真实状态**：client-go informer list-watch Job/Pod；Pending→调度中、Running→RUNNING、Succeeded→COMPLETED、Failed→COMPLETED(fail_reason)；用 label `platform/task-id`、`platform/user-id` 关联。
 5. **分工**：本平台调度器负责**准入与排队**（配额、优先级、整节点装箱）；kube-scheduler 负责**节点绑定**。生产可用 Volcano/Kueue 承担前者。
 6. **多用户映射（扩展）**：每用户一个 Namespace + `ResourceQuota`，可作为配额方案的落点。
-7. **迁移路径**：`Executor` 接口不变，新增 `K8sExecutor.Start()` 创建 Job、`Stop()` 删除 Job；状态回写由 informer 驱动。
+7. **迁移路径**：`Executor` 接口不变，新增 `K8sExecutor.Start()` 创建 Job、`Stop()` 删除 Job；状态回写由 informer 驱动。失败回写复用与 `CompleteSystem` 同构的 `FailSystem`，通过 `Transition.FailReason` 写入原因（§4.2）。
 
 附一段可 `kubectl apply --dry-run=client` 的 Job YAML（4 卡任务示例）。
 
