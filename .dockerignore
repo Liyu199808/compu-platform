@@ -1,0 +1,24 @@
+# 版本控制与本地工具
+.git
+.gitignore
+.claude
+
+# 运行时数据与构建产物
+data
+bin
+*.db
+*.db-wal
+*.db-shm
+coverage.out
+
+# 依赖与前端产物（镜像内重新构建）
+web/node_modules
+web/dist
+
+# 所有环境变量文件：任何 .env、.env.local、.env.production 都不得进入构建上下文
+.env
+**/.env*
+
+# 文档与题目文件不参与镜像构建
+docs
+require_docx.md

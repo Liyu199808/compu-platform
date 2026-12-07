@@ -1,0 +1,39 @@
+name: compu-platform
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: compu-platform:local
+    ports:
+      # 默认只监听本机；需要局域网访问时把 BIND_ADDR 改为 0.0.0.0
+      - "${BIND_ADDR:-127.0.0.1}:${HOST_PORT:-8080}:8080"
+    environment:
+      # 容器内固定值；不要通过 .env 覆盖，否则会破坏卷持久化与健康检查
+      DB_PATH: /data/platform.db
+      GPU_NODES: ${GPU_NODES:-node-a:4,node-b:2}
+      ADMIN_INVITE_CODE: ${ADMIN_INVITE_CODE:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      SESSION_TTL: ${SESSION_TTL:-168h}
+      BCRYPT_COST: ${BCRYPT_COST:-12}
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+    volumes:
+      - compu-data:/data
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  compu-data:
