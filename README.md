@@ -13,6 +13,28 @@
 
 Docker 路径不需要本机安装 Go 或 Node。
 
+macOS 上 Docker 守护进程运行在 Linux 虚拟机里，任选一种方式安装/启动：
+
+```bash
+# 方式一：Docker Desktop（图形界面）
+# 从 https://www.docker.com/products/docker-desktop/ 下载安装并启动
+
+# 方式二：Colima（轻量 Lima 虚拟机，命令行）
+brew install colima docker docker-compose
+colima start
+```
+
+确认 Docker 可用：
+
+```bash
+docker info              # 能看到 ServerVersion 才说明守护进程已连通
+docker compose version
+```
+
+> macOS 宿主机的 `ps` 里看不到 `dockerd` 是正常的：它在 Colima / Docker Desktop 的虚拟机内。
+> 如果 `docker info` 报 “Cannot connect to the Docker daemon” 或 `localhost:8080` 突然不通，
+> 先 `colima status`，必要时 `colima restart`。
+
 ### 三条命令启动
 
 ```bash
@@ -33,6 +55,14 @@ curl -s http://localhost:8080/api/healthz
 
 > 仓库根目录没有 `docker-compose.yml`，Compose 文件在 `deploy/`。如果希望在仓库根目录执行，可用
 > `docker compose -f deploy/docker-compose.yml up --build -d`。
+
+### 常见启动问题
+
+| 现象 | 处理 |
+| --- | --- |
+| `Bind for 127.0.0.1:8080 failed: port is already allocated` | 8080 已被其他容器/进程占用。用 `docker ps --filter publish=8080` 找到并停止它，或修改 `deploy/.env` 的 `HOST_PORT` 后重新 `docker compose up -d`。 |
+| `Cannot connect to the Docker daemon` | Docker Desktop / Colima 未启动。启动 Docker Desktop，或执行 `colima start`；仍连不上时执行 `colima restart`。 |
+| 改了 `.env` 但邀请码/端口没生效 | `restart` 不会重新读取环境变量，需要 `docker compose up -d --force-recreate app`。 |
 
 ### 管理员邀请码
 
