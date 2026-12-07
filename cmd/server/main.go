@@ -15,6 +15,9 @@ import (
 	"github.com/Liyu199808/compu-platform/internal/api"
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/config"
+	"github.com/Liyu199808/compu-platform/internal/executor"
+	"github.com/Liyu199808/compu-platform/internal/scheduler"
+	"github.com/Liyu199808/compu-platform/internal/service"
 	"github.com/Liyu199808/compu-platform/internal/store"
 )
 
@@ -47,10 +50,18 @@ func run() error {
 	}
 	cancel()
 
+	clk := clock.NewRealClock()
+	runtime, err := newTaskRuntime(db, clk)
+	if err != nil {
+		return err
+	}
+	defer runtime.stop()
+
 	router := api.NewRouter(&api.Deps{
-		Config: cfg,
-		Store:  db,
-		Clock:  clock.NewRealClock(),
+		Config:      cfg,
+		Store:       db,
+		Clock:       clk,
+		TaskService: runtime.taskSvc,
 	})
 
 	srv := &http.Server{
@@ -84,4 +95,43 @@ func run() error {
 		return fmt.Errorf("优雅关闭失败：%w", err)
 	}
 	return nil
+}
+
+// taskRuntime 持有 HTTP 路由与 executor 共享的任务服务。
+type taskRuntime struct {
+	taskSvc *service.TaskService
+	stop    func()
+}
+
+// newTaskRuntime 完成 DESIGN §6.4 的启动恢复：
+// 先对 QUEUED 调度一次，再启动 executor 补完成停机期间到期的任务。
+// scheduler 只构造一次，HTTP 路由通过 Deps.TaskService 复用同一实例，
+// 保证进程内调度互斥锁唯一。
+func newTaskRuntime(db *store.DB, clk clock.Clock) (*taskRuntime, error) {
+	sched := scheduler.New(db, clk)
+	svc := service.NewTaskService(db, sched, clk)
+
+	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
+	scheduled, err := sched.RunOnce(startupCtx)
+	cancelStartup()
+	if err != nil {
+		return nil, fmt.Errorf("启动调度失败：%w", err)
+	}
+	log.Printf("启动调度完成：本轮调度 %d 个任务", scheduled)
+
+	execCtx, stopExecutor := context.WithCancel(context.Background())
+	execDone := make(chan struct{})
+	exec := executor.New(db, svc.CompleteSystem, clk)
+	go func() {
+		defer close(execDone)
+		exec.Run(execCtx)
+	}()
+
+	return &taskRuntime{
+		taskSvc: svc,
+		stop: func() {
+			stopExecutor()
+			<-execDone
+		},
+	}, nil
 }
