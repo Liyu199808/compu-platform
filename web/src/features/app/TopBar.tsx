@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Badge } from '../../components/Badge'
 import { Button } from '../../components/Button'
+import { NotificationSettings } from '../notifications/NotificationSettings'
 import { useAuth } from '../auth/AuthProvider'
 
 export function TopBar() {
@@ -27,6 +28,7 @@ export function TopBar() {
       <div className="topbar__actions">
         <span className="topbar__user">{user.username}</span>
         <Badge tone={isAdmin ? 'warning' : 'info'}>{isAdmin ? '管理员' : '普通用户'}</Badge>
+        <NotificationSettings />
         <Button variant="ghost" onClick={handleLogout} loading={loggingOut}>
           登出
         </Button>

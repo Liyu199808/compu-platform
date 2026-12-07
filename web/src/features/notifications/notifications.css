@@ -1,0 +1,49 @@
+.notif-settings {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.notif-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: var(--space-2);
+  width: min(280px, calc(100vw - 32px));
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+}
+
+.notif-panel__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.notif-panel__label {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.notif-panel__switch {
+  min-width: 56px;
+}
+
+.notif-panel__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 640px) {
+  .notif-settings__trigger.btn {
+    padding-inline: 10px;
+  }
+}
