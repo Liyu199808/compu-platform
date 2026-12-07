@@ -15,7 +15,9 @@ import (
 	"github.com/Liyu199808/compu-platform/internal/api"
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/config"
+	"github.com/Liyu199808/compu-platform/internal/eventhub"
 	"github.com/Liyu199808/compu-platform/internal/executor"
+	"github.com/Liyu199808/compu-platform/internal/notifier"
 	"github.com/Liyu199808/compu-platform/internal/scheduler"
 	"github.com/Liyu199808/compu-platform/internal/service"
 	"github.com/Liyu199808/compu-platform/internal/store"
@@ -51,7 +53,12 @@ func run() error {
 	cancel()
 
 	clk := clock.NewRealClock()
-	runtime, err := newTaskRuntime(db, clk)
+	hub := eventhub.NewHub()
+	mailer := notifier.NewSMTPMailer(cfg.SMTP, log.Default())
+	completionNotifier := notifier.NewCompositeNotifier(hub, mailer, log.Default())
+
+	// 运行时与 SSE 共享同一个 hub：任务创建、调度、完成的事件都会进入同一条总线。
+	runtime, err := newTaskRuntimeWithNotifier(db, clk, hub, completionNotifier)
 	if err != nil {
 		return err
 	}
@@ -62,6 +69,8 @@ func run() error {
 		Store:       db,
 		Clock:       clk,
 		TaskService: runtime.taskSvc,
+		Events:      hub,
+		Notifier:    completionNotifier,
 	})
 
 	srv := &http.Server{
@@ -69,6 +78,8 @@ func run() error {
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	// SSE 是长连接；关闭 hub 让 handler 退出，避免优雅关闭超时。
+	srv.RegisterOnShutdown(hub.CloseAll)
 
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,13 +114,27 @@ type taskRuntime struct {
 	stop    func()
 }
 
-// newTaskRuntime 完成 DESIGN §6.4 的启动恢复：
+// newTaskRuntime 只构造运行时、不注入通知依赖，便于既有测试与独立启动。
+func newTaskRuntime(db *store.DB, clk clock.Clock) (*taskRuntime, error) {
+	return newTaskRuntimeWithNotifier(db, clk, nil, nil)
+}
+
+// newTaskRuntimeWithNotifier 完成 DESIGN §6.4 的启动恢复：
 // 先对 QUEUED 调度一次，再启动 executor 补完成停机期间到期的任务。
 // scheduler 只构造一次，HTTP 路由通过 Deps.TaskService 复用同一实例，
 // 保证进程内调度互斥锁唯一。
-func newTaskRuntime(db *store.DB, clk clock.Clock) (*taskRuntime, error) {
-	sched := scheduler.New(db, clk)
-	svc := service.NewTaskService(db, sched, clk)
+//
+// 构造 scheduler/service 之前先给 Store 包上通知钩子：HTTP 的 Complete 与
+// executor 的 CompleteSystem 都会经过同一个装饰后实例，因此自动完成也会发通知。
+func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub, n notifier.Notifier) (*taskRuntime, error) {
+	var taskStore service.NotificationStore = db
+	if hub != nil || n != nil {
+		hook := service.NewNotifyHook(db, hub, n)
+		taskStore = service.WithNotifications(db, hook)
+	}
+
+	sched := scheduler.New(taskStore, clk)
+	svc := service.NewTaskService(taskStore, sched, clk)
 
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
 	scheduled, err := sched.RunOnce(startupCtx)

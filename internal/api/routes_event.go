@@ -1,8 +1,122 @@
 package api
 
-import "github.com/gin-gonic/gin"
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
 
-// RegisterEventRoutes 注册 SSE 事件路由。
-// T0 保持空实现；T6 在 internal/api/routes_event.go 中填充。
+	"github.com/Liyu199808/compu-platform/internal/clock"
+	"github.com/Liyu199808/compu-platform/internal/config"
+	"github.com/Liyu199808/compu-platform/internal/domain"
+	"github.com/Liyu199808/compu-platform/internal/eventhub"
+	"github.com/Liyu199808/compu-platform/internal/middleware"
+	"github.com/Liyu199808/compu-platform/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	// sseHeartbeatInterval 是注释心跳间隔（DESIGN §7.2）。
+	sseHeartbeatInterval = 20 * time.Second
+	// sseWriteTimeout 防止慢客户端永久阻塞 handler goroutine。
+	sseWriteTimeout = 5 * time.Second
+)
+
+// RegisterEventRoutes 注册 SSE 事件路由（T6）。
+// 认证中间件保证只有已登录用户能订阅；GET 不需要 CSRF。
 func RegisterEventRoutes(rg *gin.RouterGroup, deps *Deps) {
+	if deps == nil || deps.Store == nil {
+		return
+	}
+
+	cfg := deps.Config
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	clk := deps.Clock
+	if clk == nil {
+		clk = clock.NewRealClock()
+	}
+
+	authSvc := service.NewAuthService(deps.Store, cfg, clk)
+
+	// 测试或未注入共享 hub 时退化为进程内 hub，保证路由始终可注册。
+	hub := deps.Events
+	if hub == nil {
+		hub = eventhub.NewHub()
+	}
+
+	rg.GET("/events", middleware.RequireAuth(authSvc), sseHandler(hub))
+}
+
+func sseHandler(hub *eventhub.Hub) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		user, ok := middleware.CurrentUser(c)
+		if !ok || user == nil {
+			middleware.WriteError(c, domain.ErrUnauthorized)
+			return
+		}
+
+		sub := hub.Subscribe(user.ID, user.Role)
+		defer sub.Close()
+
+		c.Header("Content-Type", "text/event-stream")
+		c.Header("Cache-Control", "no-cache")
+		c.Header("Connection", "keep-alive")
+		c.Header("X-Accel-Buffering", "no")
+		c.Status(http.StatusOK)
+
+		// 订阅已建立；先写一条注释，客户端/测试可据此确认可以开始触发事件。
+		if err := writeSSE(c.Writer, []byte(": connected\n\n")); err != nil {
+			return
+		}
+
+		ticker := time.NewTicker(sseHeartbeatInterval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-c.Request.Context().Done():
+				return
+			case ev, ok := <-sub.Events():
+				if !ok {
+					// hub 断开（慢消费者或服务关闭）。
+					return
+				}
+				frame, err := encodeSSEEvent(ev)
+				if err != nil {
+					log.Printf("序列化 SSE 事件失败：type=%s err=%v", ev.Type, err)
+					continue
+				}
+				if err := writeSSE(c.Writer, frame); err != nil {
+					return
+				}
+			case <-ticker.C:
+				if err := writeSSE(c.Writer, []byte(": ping\n\n")); err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+// encodeSSEEvent 生成命名事件帧；json.Marshal 输出单行，避免 data 被换行截断。
+func encodeSSEEvent(ev eventhub.Event) ([]byte, error) {
+	payload, err := json.Marshal(ev.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", ev.Type, payload), nil
+}
+
+func writeSSE(w gin.ResponseWriter, frame []byte) error {
+	// 写超时避免慢客户端把 handler goroutine 永久挂住；不支持时忽略。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	if _, err := w.Write(frame); err != nil {
+		return err
+	}
+	w.Flush()
+	return nil
 }
