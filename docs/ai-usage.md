@@ -104,7 +104,7 @@ GROUP BY n.name, n.total_gpus;
 
 **测试证据**：`TestNotifyHookCompleteExactlyOnceAndCancelSilent`、`TestCompositeNotifierPublishesOnceAndEmails`、`TestCompletionMessageSanitizesHeader`、`TestCompletionMessageForFailedTask`。
 
-**边界**：页面关闭时不保证收到提醒；邮件最多一次、失败不重试；没有前端邮件设置页，`email_notify` 通过 `PATCH /api/auth/me` 修改。
+**边界**：页面关闭时不保证收到提醒；邮件最多一次、失败不重试；用户在顶栏“账户”里设置邮箱与开关，管理员可只读查看所有人邮箱；邮件只发给任务 owner。
 
 ## 4. AI 产出的验证流程
 

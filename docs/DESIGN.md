@@ -16,7 +16,7 @@
 | HTTP 框架 | **Gin** | 路由组、JSON 绑定、中间件写法统一；用户选定 |
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go、无 CGO）+ WAL | 可持久化、可演示重启恢复、面试官无需额外安装 |
 | 认证 | 服务端 Session + HttpOnly Cookie + bcrypt | 可服务端强制下线；token 只存哈希，DB 泄露也无法冒用 |
-| 调度 | 严格 FIFO + Best-Fit 节点选择 | 行为可预测、无饥饿，吻合题目三个场景 |
+| 调度 | FIFO + 队头预留 + Best-Fit 节点选择 | 行为可预测；队头不被后队延迟，避免队头阻塞 |
 | 并发模型 | API 并发 + 调度器串行（进程内互斥）+ DB 事务 CAS | 单写者消除超额分配；CAS 消除重复释放 |
 | 前端 | React + TypeScript + Vite，手写 CSS | 单页应用，不需要路由库/状态库/UI 库 |
 | 实时更新 | SSE（按用户过滤）+ 前端重拉快照 + 10s 兜底轮询 | 事件只是加速器，快照才是真相 |
@@ -266,6 +266,12 @@ CREATE TABLE schema_migrations (
 - **保护性检查**：若某节点新的 `total_gpus` 小于当前 RUNNING 任务占用，拒绝启动并打印明确错误，防止启动即违反不变量。
 - 迁移：`internal/store/migrations/*.sql` 内嵌，按 `schema_migrations` 顺序执行。
 
+### 3.5 提交幂等键
+
+- `idempotency_keys(owner_id, key, request_hash, task_id, created_at)`，主键 `(owner_id, key)`。
+- 与任务创建同事务写入；同 key 同 `request_hash` 返回原任务，同 key 不同 hash 返回 409。
+- TTL 24 小时，创建时懒清理；key 由客户端为“一次逻辑提交”生成，重试复用。
+
 ---
 
 ## 4. 状态机
@@ -314,12 +320,13 @@ WHERE id=? AND status='RUNNING';
 ### 5.1 规则
 
 1. 取所有 `QUEUED`，按 `(created_at, id)` 升序。
-2. 依次处理；**队头放不下就停止本轮**（严格 FIFO，不允许后队插队）。
-3. 候选节点 = `free_gpus(node) >= task.gpu_count`。
-4. Best-Fit：选 `free_gpus` 最小的候选；并列按节点名升序，保证确定性。
-5. 分配：`UPDATE tasks SET status='RUNNING', node_name=?, started_at=? WHERE id=? AND status='QUEUED'`。
-6. 每分配一个，更新本轮内存视图中的空闲量；事务结束前统一落库。
-7. 重复直到队头放不下或无任务。
+2. 依次处理；**队头放不下时不再结束本轮**，而是把它记为“受保护队头”。
+3. 队头放得下时，候选节点 = `free_gpus(node) >= task.gpu_count`。
+4. 队头放不下时，后队候选节点 = **总容量小于队头需求的节点**（这些节点永远放不下队头，回填不会延迟它）；总容量 >= 队头需求的节点本轮保留给队头。
+5. Best-Fit：选 `free_gpus` 最小的候选；并列按节点名升序，保证确定性。
+6. 分配：`UPDATE tasks SET status='RUNNING', node_name=?, started_at=? WHERE id=? AND status='QUEUED'`。
+7. 每分配一个，更新本轮内存视图中的空闲量；事务结束前统一落库。
+8. 重复直到遍历完队列；受保护队头在容量释放后由下一轮调度。
 
 复杂度 `O(Q × N)`。
 
@@ -329,16 +336,18 @@ WHERE id=? AND status='RUNNING';
 - First-Fit/Worst-Fit 会先占 node-a，使后续 4-GPU 任务无处可放，碎片率上升。
 - 代价：倾向填满节点，可能限制未来大任务——在文档中承认。
 
-### 5.3 为什么严格 FIFO 不回填
+### 5.3 为什么允许跳过队头 + 队头预留
 
-- 场景 3 期望 1-GPU 任务"资源不足进入等待"，FIFO 行为最直观。
-- 严格顺序 ⇒ 无饥饿、可复现、测试断言简单。
-- **已知代价（面试主动说）**：队头阻塞。队头是 4-GPU 任务时，后面能放下的小任务也必须等——用吞吐换确定性。
+- 严格 FIFO 的已知代价是队头阻塞：队头是 4-GPU 任务时，后面能放下的小任务也必须等，造成 GPU 空闲。
+- 现在的规则：队头放不下时，后队只能使用**总容量小于队头需求**的节点（这些节点永远放不下队头），因此回填不会延迟队头。
+- 队头放得下时仍按 FIFO 先于后队分配；保留顺序的确定性。
+- 代价：总容量 >= 队头需求的节点会被预留，可能暂时空转；大任务仍可能因真实容量不足等待，但不会被后队占用预留节点。
+- **不做抢占式 MLFQ/时间片**：GPU 批任务不可中断，抢占意味着杀任务或丢进度，超出当前语义。
 
 ### 5.4 扩展点（不做，只写文档）
 
-- 回填（Backfill）+ aging：需改排序与扫描逻辑，不动状态机与存储。
 - 优先级：排序键改为 `priority DESC, created_at ASC`。
+- aging / HRRN：等待越久提升优先级；当前只做队头预留，不做优先级。
 - 每用户配额：在候选节点筛选前加入 owner 维度，配合 `users` 表配额字段。
 
 ---
@@ -374,7 +383,8 @@ handler ──▶ service ──▶ tx(写任务状态) ──▶ commit ──�
 - `QUEUED`：启动时调用一次 `RunOnce()`。
 - 自动完成：executor 用 `started_at + duration_sec` 判断到期，重启后第一次 tick 补完成（最多延迟 1s）。
 - session：持久化，登录态不丢。
-- 明确损失：崩溃瞬间的 HTTP 请求失败，客户端需重试；写操作是事务 + CAS，重试安全；**提交接口本身不幂等**，已知限制，解法是 `Idempotency-Key`。
+- 提交幂等：客户端可为 `POST /api/tasks` 带 `Idempotency-Key`；服务端用 `idempotency_keys(owner_id, key)` 唯一约束去重。同 key 重试返回原任务，不重复创建；同 key 不同请求返回 409。
+- 明确损失：崩溃瞬间的 HTTP 请求失败，客户端需重试；写操作是事务 + CAS，重试安全；不带幂等键的旧客户端仍可能在网络重试时创建重复任务。
 
 ### 6.5 三条不变量（测试用 SQL 断言）
 
@@ -423,11 +433,12 @@ CSRF：
 | GET | `/api/healthz` | 公开；DB ping |
 | GET | `/api/nodes` | 节点列表；普通用户只见占用数，管理员额外见 `running_tasks` 名称 |
 | GET | `/api/cluster` | 汇总：总量/已用/空闲/排队数/运行数 |
-| POST | `/api/tasks` | `{name, gpu_count, duration_sec?}` → 201 |
+| POST | `/api/tasks` | `{name, gpu_count, duration_sec?}` → 201；可选 `Idempotency-Key` 头，重放返回 200 |
 | GET | `/api/tasks` | 普通用户仅自己；管理员全部（含 `owner_username`）；支持 `?status=` |
 | GET | `/api/tasks/{id}` | 单个任务 + `events` 时间线；越权 404 |
 | POST | `/api/tasks/{id}/complete` | 幂等语义见 §4 |
 | POST | `/api/tasks/{id}/cancel` | 幂等语义见 §4 |
+| GET | `/api/users` | 管理员只读用户目录（含 `email` / `email_notify`）；普通用户 403 |
 | GET | `/api/events` | SSE，需登录；事件按 owner 过滤 |
 
 SSE 事件：
@@ -449,12 +460,15 @@ SSE 事件：
 | 400 | `INVALID_JSON` | 请求体不是合法 JSON |
 | 400 | `INVALID_NAME` / `INVALID_GPU_COUNT` / `INVALID_DURATION` / `INVALID_EMAIL` | 字段校验失败 |
 | 400 | `INVALID_INVITE_CODE` | 管理员邀请码错误 |
+| 400 | `INVALID_IDEMPOTENCY_KEY` | `Idempotency-Key` 格式非法（1–64 位 URL 安全字符） |
 | 401 | `UNAUTHORIZED` | 未登录 / session 过期 |
 | 401 | `INVALID_CREDENTIALS` | 用户名或密码错误（不区分哪个错） |
 | 403 | `INVALID_ORIGIN` | Origin/Content-Type 校验失败 |
+| 403 | `FORBIDDEN` | 需要管理员权限 |
 | 404 | `TASK_NOT_FOUND` | 不存在或无权访问 |
 | 409 | `USERNAME_TAKEN` | 用户名重复 |
 | 409 | `INVALID_TRANSITION` | 非法状态转移 |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | 同一幂等键对应了不同的请求 |
 | 429 | `RATE_LIMITED` | 触发限流 |
 | 500 | `INTERNAL` | 兜底；日志记录 request id |
 
@@ -472,6 +486,8 @@ SSE 事件：
 | 他人任务 | 404 | 查看/完成/取消 |
 | 节点卡片 | 总量/已用/空闲（无任务名） | 额外显示 RUNNING 任务名 |
 | 集群汇总 | 可见 | 可见 |
+| 自己的邮箱 | 查看 / 修改 | 查看 / 修改 |
+| 所有人的邮箱 | 不可见 | 通过 `GET /api/users` 只读查看 |
 | SSE | 仅自己任务 + 集群汇总 | 全部任务 |
 
 ---
@@ -483,12 +499,14 @@ SSE 事件：
 未登录：登录 / 注册切换（注册表单含可选的"管理员邀请码"）。
 
 登录后单页仪表盘：
-1. **顶栏**：用户名、角色徽章、登出；声音/浏览器通知开关。
+1. **顶栏**：用户名、角色徽章、账户设置、登出；声音/浏览器通知开关；管理员额外有“管理”按钮。
 2. **KPI**：总 GPU / 已用 / 空闲 / 排队数。
 3. **节点卡片**：进度条（used/total）；管理员额外列出 RUNNING 任务名。
 4. **提交表单**：名称、GPU 数、可选运行时长（秒）。
-5. **任务表格**：名称、GPU、状态徽章、节点、提交时间、运行时长、操作按钮；支持状态筛选、按时间排序。
+5. **任务表格**：名称、GPU、状态徽章、节点、提交时间、运行时长、操作按钮；状态标签页（默认“进行中”）、按时间排序。
 6. **详情抽屉**：完整字段 + `task_events` 时间线（谁在何时做了什么）。
+7. **账户设置弹窗**：查看/修改自己的邮箱，开启邮件通知。
+8. **管理员用户目录（只读）**：用户名、角色、邮箱、邮件开关、注册时间；不展示在任务页。
 
 无路由库：`view = 'login' | 'register' | 'app'` 条件渲染。
 
@@ -516,8 +534,11 @@ SSE 事件：
 - 声音/浏览器通知开关存 `localStorage`。
 
 邮件（可选）：
-- 用户在个人设置填邮箱并开启 `email_notify`。
+- 用户在“账户设置”里填邮箱并开启 `email_notify`；普通用户只能看到自己的邮箱。
+- 管理员通过顶栏“管理”按钮只读查看所有人的邮箱（`GET /api/users`），不展示在任务页。
+- **只通知任务 owner**：管理员完成他人任务时，邮件发给 owner；管理员不会收到他人任务的完成邮件。
 - SMTP 配置齐全才发送；未配置自动跳过；`SMTP_HOST=log` 时把邮件写入服务端日志（测试用）。
+- `SMTP_TLS` 支持 `auto|starttls|implicit|none`；真实服务商通常 587 STARTTLS 或 465 隐式 TLS。
 - 异步发送，超时 5s；失败只记日志，**不影响 API 响应**。
 - **最多一次**（不重试），文档写明；幂等依赖 CAS，重复完成不会发第二封。
 
@@ -529,7 +550,7 @@ SSE 事件：
 
 | 层级 | 测试文件 | 覆盖 |
 |---|---|---|
-| 单元 | `internal/scheduler/scheduler_test.go` | Best-Fit、tie-break、不跨节点、队头阻塞 |
+| 单元 | `internal/scheduler/scheduler_test.go` | Best-Fit、tie-break、不跨节点、队头预留回填 |
 | 单元 | `internal/service/statemachine_test.go` | 8 种状态×操作组合 |
 | 集成 | `internal/service/scenario_test.go` | 题目场景 1–6 逐条命名 |
 | 集成 | `internal/api/auth_test.go` | 注册/登录/登出、重名、弱密码、邀请码、Cookie 属性、限流 |
@@ -612,7 +633,8 @@ SSE 事件：
 | 邮件最多一次、无重试 | 已知限制 | 失败只记日志，不影响任务 |
 | 多副本真实运行 | 不做 | 仅设计说明 §6.3 |
 | 真实 GPU / K8s 部署 | 不做 | 题目不要求；提供设计 + YAML |
-| 提交接口幂等键 | 不做 | 已知限制，重试可能建两条任务 |
+| 提交幂等键 | 已实现 | `Idempotency-Key` + `(owner_id, key)` 唯一约束；不带 key 的旧客户端仍可能重复 |
+| 管理员用户目录 | 已实现，只读 | 管理员可看所有人的邮箱；不做改邮箱/改角色/重置密码 |
 | 前端自动化测试 | 不做 | 以手工验收清单替代 |
 | 手动机型时长不可控 | 模拟器局限 | 真实系统由 Job 状态 + `max_runtime` 驱动 |
 | 详情抽屉/筛选/截图 | 标准档 | 落后时优先降级 |
@@ -668,7 +690,7 @@ SSE 事件：
 |---|---|---|
 | 1 | 技术栈 | Go + Gin 后端，React + TS 前端 |
 | 2 | 存储 | SQLite（纯 Go 驱动）+ WAL |
-| 3 | 调度 | 严格 FIFO + Best-Fit |
+| 3 | 调度 | FIFO + 队头预留 + Best-Fit |
 | 4 | 执行模拟 | 手动 + 定时双模式，从 `started_at` 计时 |
 | 5 | 实时 | SSE + 快照重拉 + 10s 轮询 |
 | 6 | 交付 | 仅 Docker Compose，浏览器访问 |
@@ -681,3 +703,5 @@ SSE 事件：
 | 13 | 代码注释 | 中文 |
 | 14 | 文档语言 | 中文 |
 | 15 | 降级顺序 | 邮件 → 详情抽屉 → 浏览器通知 |
+| 16 | 提交幂等 | `Idempotency-Key` + `(owner_id, key)` 唯一约束 |
+| 17 | 管理员用户目录 | 只读查看所有用户邮箱，不做编辑 |

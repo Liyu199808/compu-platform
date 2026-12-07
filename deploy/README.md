@@ -67,10 +67,11 @@ Compose 会自动读取 `deploy/.env` 做变量插值；Shell 中已导出的同
 | `BCRYPT_COST` | `12` | bcrypt 成本，测试可用 `4` |
 | `PUBLIC_ORIGIN` | 空 | 反向代理/跨源部署时填完整 Origin；同源访问留空 |
 | `SMTP_HOST` | 空 | 空 = 关闭邮件；`log` = 写入服务端日志；其他 = SMTP 主机 |
-| `SMTP_PORT` | `587` | SMTP 端口 |
-| `SMTP_USERNAME` | 空 | SMTP 用户名 |
-| `SMTP_PASSWORD` | 空 | SMTP 密码 |
-| `SMTP_FROM` | 空 | 发件人地址 |
+| `SMTP_PORT` | `587` | SMTP 端口；587 通常 STARTTLS，465 通常隐式 TLS |
+| `SMTP_TLS` | `auto` | `auto` / `starttls` / `implicit` / `none`；`auto` 时 465 用 implicit，其他端口用 starttls |
+| `SMTP_USERNAME` | 空 | SMTP 用户名；留空则不认证 |
+| `SMTP_PASSWORD` | 空 | SMTP 密码；Gmail/企业邮箱通常用应用专用密码 |
+| `SMTP_FROM` | 空 | 发件人地址；真实 SMTP 必填，空则跳过并记日志 |
 
 首次注册管理员：在 `.env` 设置 `ADMIN_INVITE_CODE`，启动后注册时填写该邀请码；注册完成后可留空并重启。
 
@@ -82,10 +83,13 @@ Compose 会自动读取 `deploy/.env` 做变量插值；Shell 中已导出的同
 SMTP_HOST=log
 ```
 
-按设计，`log` 模式把邮件内容写入服务端日志，便于演示而无需真实 SMTP。
-注意：邮件由通知器（T6）发送；若当前代码尚未包含通知器，该配置不会产生邮件输出。
-真实 SMTP 需同时配置 `SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM`。
-发送失败只记日志，不影响任务与 API 响应。
+`log` 模式把邮件内容写入服务端日志，便于演示而无需真实 SMTP。
+
+真实 SMTP 需配置 `SMTP_HOST`、`SMTP_PORT`、`SMTP_TLS`、`SMTP_USERNAME`、`SMTP_PASSWORD`、`SMTP_FROM`。
+`SMTP_TLS=auto` 会按端口选择：465 用隐式 TLS，其他端口要求 STARTTLS。
+用户在顶栏“账户”里设置自己的邮箱并开启邮件通知；邮件只发给任务创建者本人。
+管理员可通过“管理”按钮只读查看所有人的邮箱。
+发送失败只记日志，不影响任务与 API 响应；修改 `.env` 后需 `docker compose up -d --force-recreate app`。
 
 ## 数据持久化与备份
 

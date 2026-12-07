@@ -63,7 +63,7 @@ curl -s http://localhost:8080/api/healthz
 | 3.7 | 对 `排队中` 的任务点完成 | `409 INVALID_TRANSITION`，UI 提示当前状态不允许该操作 |
 | 3.8 | 用 curl 取消一个 `已完成` 的任务 | `409 INVALID_TRANSITION` |
 | 3.9 | 提交 GPU=5、名称为空、时长 `0`、随便一个不存在的任务 ID | `400 INVALID_GPU_COUNT` / `400 INVALID_NAME` / `400 INVALID_DURATION` / `404 TASK_NOT_FOUND` |
-| 3.10 | 队头阻塞：先占满两个节点，再排队一个 3 卡任务，然后提交一个 1 卡任务 | 两个都保持 `排队中`；1 卡任务不能插到 3 卡任务前面 |
+| 3.10 | 队头预留（可在重置后单独做）：提交 4 卡任务占满 node-a，保持 node-b 空闲；提交 3 卡任务（排队），再提交 1 卡任务 | 3 卡任务保持 `排队中`；1 卡任务 `运行中`（`node-b`）；完成 4 卡任务后 3 卡任务自动运行（`node-a`） |
 
 ## 4. 多用户隔离与管理员视图
 
@@ -114,33 +114,23 @@ curl -s http://localhost:8080/api/healthz
 | 6.8 | 在有空闲 GPU 时提交一个 10 秒任务并停留在页面 | 到点后自动完成，页面内收到一次完成提醒 |
 | 6.9 | 手动点「完成」按钮 | 显示一次「任务已完成」Toast；不会因为随后的快照刷新再提醒一次 |
 
-## 7. 可选邮件通知
+## 7. 邮箱通知与管理员用户面板
 
-没有前端邮件设置页，`email_notify` 通过接口修改。
-
-1. 在 `deploy/.env` 设置 `SMTP_HOST=log`，然后 `docker compose up -d --force-recreate app`。
-2. 注册或更新一个带邮箱的用户，并开启邮件通知（若触发注册限流，等 60 秒或重启应用）：
-
-   ```bash
-   curl -s -c cookies.txt -X POST http://localhost:8080/api/auth/register \
-     -H 'Content-Type: application/json' \
-     -d '{"username":"mail_user","password":"password123","email":"mail_user@example.com"}'
-
-   curl -s -b cookies.txt -X PATCH http://localhost:8080/api/auth/me \
-     -H 'Content-Type: application/json' \
-     -d '{"email_notify":true}'
-   ```
-
-3. 提交并完成一个任务，查看日志：
+1. 在 `deploy/.env` 设置 `SMTP_HOST=log`（可选 `SMTP_TLS=auto`），然后 `docker compose up -d --force-recreate app`。
+2. 普通用户登录后点顶栏“账户”：填写邮箱、勾选“任务完成时发送邮件”、保存；刷新后设置仍在。
+3. 未填邮箱时邮件开关不可用；保存后 `GET /api/auth/me` 能看到自己的 `email` / `email_notify`。
+4. 普通用户直接请求 `GET /api/users` → `403 FORBIDDEN`。
+5. 管理员点顶栏“管理”：只读表格展示所有用户的用户名、角色、邮箱、邮件开关、注册时间；任务页不出现邮箱列。
+6. **owner-only**：管理员完成普通用户的任务，查看日志：
 
    ```bash
    docker compose logs --tail=100 app | grep '\[mail\]'
    ```
 
-   预期出现 `[mail] to=mail_user@example.com subject=[CompuPlatform] 任务已完成：<任务名>`。
-
-4. `email_notify=false` 或没有邮箱时不应出现 `[mail]` 行；完成接口仍正常返回。
-5. 邮件失败只记日志，不影响任务与 API 响应；没有重试。
+   预期只有 owner 的 `[mail] to=<owner 邮箱>`；管理员不会收到他人任务的邮件。
+7. 管理员完成自己的任务，且自己开启了邮件通知 → 才会收到自己的 `[mail]`。
+8. `email_notify=false` 或没有邮箱时不出现 `[mail]` 行；完成接口仍正常返回。
+9. 邮件失败只记日志，不影响任务与 API 响应；没有重试。
 
 ## 8. 构建、静态资源与容器
 
@@ -157,6 +147,40 @@ cd deploy
 docker compose down -v      # 删除容器与命名卷，用户/任务/会话全部清空
 docker compose up --build -d
 ```
+
+## 10. 任务标签页与提交幂等
+
+### 10A. 任务状态标签页
+
+1. 打开仪表盘，任务区默认选中“进行中”（QUEUED + RUNNING）。
+2. 标签依次为：进行中、排队中、运行中、已完成、已取消、全部；每个标签带计数。
+3. 提交/完成/取消任务或收到 SSE 后，计数与列表自动更新。
+4. 当前标签没有任务但其他标签有历史时，显示“切换到「全部」查看历史”的提示。
+5. 已完成任务不再淹没主视图；切到“全部”仍能看到完整历史。
+
+### 10B. 提交幂等（Idempotency-Key）
+
+1. 同一 key、同一请求体连续提交两次：
+
+   ```bash
+   KEY=manual-$(date +%s)
+   curl -s -i -b alice.txt -X POST $BASE/api/tasks \
+     -H 'Content-Type: application/json' \
+     -H "Idempotency-Key: $KEY" \
+     -d '{"name":"idem-demo","gpu_count":1}'
+   # 第一次：201
+   curl -s -i -b alice.txt -X POST $BASE/api/tasks \
+     -H 'Content-Type: application/json' \
+     -H "Idempotency-Key: $KEY" \
+     -d '{"name":"idem-demo","gpu_count":1}'
+   # 第二次：200 + Idempotent-Replay: true，任务 ID 相同
+   ```
+
+   任务列表只应出现 1 条 `idem-demo`。
+2. 同一 key 改 `gpu_count` → `409 IDEMPOTENCY_KEY_REUSED`。
+3. 不同 key、同名同参 → 创建 2 条任务（同名不是幂等键）。
+4. 前端：快速双击/连按 Enter 只创建 1 条；断网后重试仍只创建 1 条；修改任意字段后再提交视为新提交。
+5. 非法 key（如包含空格）→ `400 INVALID_IDEMPOTENCY_KEY`。
 
 ## 附录：curl 辅助命令
 

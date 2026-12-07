@@ -245,7 +245,7 @@ informer 的事件可能重复、乱序，重启后还会重放（初始 List �
 
 | 能力 | 平台调度器（本仓库 `internal/scheduler`） | kube-scheduler |
 |---|---|---|
-| 准入与排队 | ✅ 严格 FIFO，队头放不下就停 | ❌ |
+| 准入与排队 | ✅ FIFO + 队头预留（队头放不下时后队可利用永远放不下队头的节点） | ❌ |
 | 配额 / 优先级 | ✅ 扩展点（DESIGN §5.4） | 有限（PriorityClass、ResourceQuota 在准入层） |
 | 整节点装箱 | ✅ Best-Fit，按整卡选节点 | ❌ 不感知任务队列 |
 | 节点绑定 | ❌ 只写出 `node_name` | ✅ 真正的 bind |
