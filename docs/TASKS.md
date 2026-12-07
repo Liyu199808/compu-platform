@@ -631,9 +631,21 @@ docker compose down
 开新 Claude 会话时，把下面这段作为第一条消息，并按 5.2 的表填空：
 
 ```text
-你在 CompuPlatform 仓库的 worktree 中工作。
-开工前先确认工作区干净；执行 git fetch origin && git switch -c <分支名> origin/main
-（若分支已存在则 git switch <分支名> && git rebase origin/main），
+在 /Users/Admin/Desktop/code/Compu-platform-code 下工作；主仓库目录 CompuPlatform/ 应始终检出 main，
+各任务在与其同级的独立 worktree 目录（../compu-wt-<任务名>）中开发，不要在共享主目录里切任务分支。
+如果当前已经在正确的任务 worktree 中，直接继续；否则先把主目录的 main 更新到远端最新：
+  cd /Users/Admin/Desktop/code/Compu-platform-code/CompuPlatform
+  git switch main
+  git fetch origin
+  git pull --ff-only origin main
+并确认本地 main 与远端一致：git rev-parse main origin/main（两个哈希必须一致，否则停下来排查）。
+然后从最新的本地 main 新建独立 worktree 目录并检出任务分支：
+  git worktree add -b <分支名> ../compu-wt-<任务名> main
+  cd ../compu-wt-<任务名>
+若分支已存在且尚未被其他 worktree 检出：
+  git worktree add ../compu-wt-<任务名> <分支名>
+  cd ../compu-wt-<任务名> && git rebase main
+（若分支已在其他 worktree 检出，直接进入那个目录，不要重复创建。）
 再用 git branch --show-current 自报分支；如果当前不是游离 HEAD 也不是这个分支，停下来。
 先读 docs/DESIGN.md 的 §<相关章节>，再读 docs/TASKS.md 的 <任务编号> 任务卡、§2 契约清单、§4 完成定义。
 严格遵守任务卡的文件所有权，不要修改其他文件；不要改动 docs/DESIGN.md 的契约。
