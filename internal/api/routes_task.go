@@ -35,8 +35,15 @@ func RegisterTaskRoutes(rg *gin.RouterGroup, deps *Deps) {
 	svc := deps.TaskService
 	if svc == nil {
 		// 未注入时保持旧行为，便于既有测试与独立路由构造。
-		sched := scheduler.New(deps.Store, clk)
-		svc = service.NewTaskService(deps.Store, sched, clk)
+		// T6：若配置了通知依赖，先装饰 Store，再构造 scheduler/service，
+		// 让调度产生的 RUNNING 转移也发布 SSE 事件。
+		var taskStore service.NotificationStore = deps.Store
+		if deps.Events != nil || deps.Notifier != nil {
+			hook := service.NewNotifyHook(deps.Store, deps.Events, deps.Notifier)
+			taskStore = service.WithNotifications(deps.Store, hook)
+		}
+		sched := scheduler.New(taskStore, clk)
+		svc = service.NewTaskService(taskStore, sched, clk)
 	}
 
 	handler := &taskHandler{svc: svc}
