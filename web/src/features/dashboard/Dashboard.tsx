@@ -12,6 +12,7 @@ import {
   toUserMessage,
 } from '../../lib/tasks'
 import type { Task, TaskAction } from '../../lib/tasks'
+import { useRealtimeNotifications } from '../../hooks/useRealtimeNotifications'
 import { useAuth } from '../auth/AuthProvider'
 import { KpiCards } from './KpiCards'
 import { NodeCards } from './NodeCards'
@@ -36,6 +37,9 @@ export function Dashboard() {
     refresh,
     applyTaskUpdate,
   } = useDashboardData()
+
+  // T7：SSE 事件触发快照重拉；到达 COMPLETED 时按快照 diff 提醒。
+  useRealtimeNotifications({ tasks, snapshotVersion: lastUpdatedAt, onRefresh: refresh })
 
   const isAdmin = user?.role === 'ADMIN'
   const maxGpus = maxNodeGpus(nodes)
