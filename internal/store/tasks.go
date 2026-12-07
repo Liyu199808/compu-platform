@@ -469,12 +469,14 @@ func (s *DB) ApplyTransition(ctx context.Context, tr domain.Transition) (bool, e
 		   status      = ?,
 		   node_name   = COALESCE(?, node_name),
 		   started_at  = COALESCE(?, started_at),
-		   finished_at = COALESCE(?, finished_at)
+		   finished_at = COALESCE(?, finished_at),
+		   fail_reason = COALESCE(?, fail_reason)
 		 WHERE id = ? AND status = ?`,
 		string(tr.To),
 		nullableString(tr.NodeName),
 		nullableTime(tr.StartedAt),
 		nullableTime(tr.FinishedAt),
+		nullableString(tr.FailReason),
 		tr.TaskID,
 		string(tr.From),
 	)

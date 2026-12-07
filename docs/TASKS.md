@@ -201,6 +201,7 @@ type Transition struct {
     NodeName   *string
     StartedAt  *time.Time
     FinishedAt *time.Time
+    FailReason *string // 仅失败终态写入；nil 表示沿用原值
     Event      TaskEvent
 }
 
@@ -215,6 +216,9 @@ type Store interface {
 ```
 
 **所有状态变更只能走 `ApplyTransition`**，禁止在别处直接 `UPDATE tasks SET status`。
+
+失败回写只在 `RUNNING → COMPLETED` 且带原因时写 `fail_reason`；成功/取消路径传
+`nil`，SQL 用 `COALESCE(?, fail_reason)` 保留原值（契约扩展见对应提交）。
 
 ### 2.4 组件各自的窄接口（接口隔离）
 

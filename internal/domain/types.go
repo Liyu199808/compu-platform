@@ -95,5 +95,7 @@ type Transition struct {
 	NodeName   *string
 	StartedAt  *time.Time
 	FinishedAt *time.Time
+	// FailReason 仅用于失败终态；nil 表示沿用任务原有的 fail_reason。
+	FailReason *string
 	Event      TaskEvent
 }
