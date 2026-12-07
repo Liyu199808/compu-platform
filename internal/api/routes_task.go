@@ -1,8 +1,308 @@
 package api
 
-import "github.com/gin-gonic/gin"
+import (
+	"net/http"
+	"strings"
+	"time"
 
-// RegisterTaskRoutes 注册任务与集群查询路由。
-// T0 保持空实现；T4 在 internal/api/routes_task.go 中填充。
+	"github.com/Liyu199808/compu-platform/internal/clock"
+	"github.com/Liyu199808/compu-platform/internal/config"
+	"github.com/Liyu199808/compu-platform/internal/domain"
+	"github.com/Liyu199808/compu-platform/internal/middleware"
+	"github.com/Liyu199808/compu-platform/internal/scheduler"
+	"github.com/Liyu199808/compu-platform/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
+
+// RegisterTaskRoutes 注册任务、节点与集群路由。
+// T4 只填充本文件，不修改 router.go / deps.go；scheduler 与 task service 在此构造。
 func RegisterTaskRoutes(rg *gin.RouterGroup, deps *Deps) {
+	if deps == nil || deps.Store == nil {
+		return
+	}
+
+	cfg := deps.Config
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
+	clk := deps.Clock
+	if clk == nil {
+		clk = clock.NewRealClock()
+	}
+
+	authSvc := service.NewAuthService(deps.Store, cfg, clk)
+	sched := scheduler.New(deps.Store, clk)
+	svc := service.NewTaskService(deps.Store, sched, clk)
+
+	handler := &taskHandler{svc: svc}
+	requireAuth := middleware.RequireAuth(authSvc)
+	csrf := middleware.CSRFGuard(cfg.PublicOrigin)
+
+	rg.POST("/tasks", requireAuth, csrf, handler.create)
+	rg.GET("/tasks", requireAuth, handler.list)
+	rg.GET("/tasks/:id", requireAuth, handler.get)
+	rg.POST("/tasks/:id/complete", requireAuth, csrf, handler.complete)
+	rg.POST("/tasks/:id/cancel", requireAuth, csrf, handler.cancel)
+	rg.GET("/nodes", requireAuth, handler.nodes)
+	rg.GET("/cluster", requireAuth, handler.cluster)
+}
+
+type taskHandler struct {
+	svc *service.TaskService
+}
+
+type createTaskRequest struct {
+	Name        string `json:"name"`
+	GPUCount    int    `json:"gpu_count"`
+	DurationSec *int   `json:"duration_sec"`
+}
+
+type taskEventResponse struct {
+	ID            int64   `json:"id"`
+	ActorID       *string `json:"actor_id"`
+	ActorUsername *string `json:"actor_username,omitempty"`
+	Type          string  `json:"type"`
+	Detail        string  `json:"detail"`
+	CreatedAt     string  `json:"created_at"`
+}
+
+type taskResponse struct {
+	ID            string              `json:"id"`
+	OwnerID       string              `json:"owner_id"`
+	OwnerUsername string              `json:"owner_username,omitempty"`
+	Name          string              `json:"name"`
+	GPUCount      int                 `json:"gpu_count"`
+	Status        domain.TaskStatus   `json:"status"`
+	NodeName      *string             `json:"node_name"`
+	DurationSec   *int                `json:"duration_sec"`
+	CreatedAt     string              `json:"created_at"`
+	StartedAt     *string             `json:"started_at"`
+	FinishedAt    *string             `json:"finished_at"`
+	FailReason    *string             `json:"fail_reason"`
+	Events        []taskEventResponse `json:"events,omitempty"`
+}
+
+type tasksResponse struct {
+	Tasks []taskResponse `json:"tasks"`
+}
+
+type nodeResponse struct {
+	Name           string    `json:"name"`
+	TotalGPUs      int       `json:"total_gpus"`
+	UsedGPUs       int       `json:"used_gpus"`
+	FreeGPUs       int       `json:"free_gpus"`
+	RunningTaskCnt int       `json:"running_task_cnt"`
+	RunningTasks   *[]string `json:"running_tasks,omitempty"`
+}
+
+type nodesResponse struct {
+	Nodes []nodeResponse `json:"nodes"`
+}
+
+type clusterResponse struct {
+	TotalGPUs int `json:"total_gpus"`
+	UsedGPUs  int `json:"used_gpus"`
+	FreeGPUs  int `json:"free_gpus"`
+	Queued    int `json:"queued"`
+	Running   int `json:"running"`
+}
+
+// create 处理 POST /api/tasks。
+func (h *taskHandler) create(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	var req createTaskRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		middleware.WriteError(c, domain.ErrInvalidJSON)
+		return
+	}
+
+	view, err := h.svc.Submit(c.Request.Context(), user, service.SubmitInput{
+		Name:        req.Name,
+		GPUCount:    req.GPUCount,
+		DurationSec: req.DurationSec,
+	})
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, toTaskResponse(view, false))
+}
+
+// list 处理 GET /api/tasks。
+func (h *taskHandler) list(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	var status *domain.TaskStatus
+	if raw := strings.TrimSpace(c.Query("status")); raw != "" {
+		value := domain.TaskStatus(raw)
+		status = &value
+	}
+
+	views, err := h.svc.List(c.Request.Context(), user, status)
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+
+	resp := tasksResponse{Tasks: make([]taskResponse, 0, len(views))}
+	for _, view := range views {
+		resp.Tasks = append(resp.Tasks, toTaskResponse(&view, false))
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// get 处理 GET /api/tasks/:id。
+func (h *taskHandler) get(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	view, err := h.svc.Get(c.Request.Context(), user, c.Param("id"))
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, toTaskResponse(view, true))
+}
+
+// complete 处理 POST /api/tasks/:id/complete。
+func (h *taskHandler) complete(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	view, err := h.svc.Complete(c.Request.Context(), user, c.Param("id"))
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, toTaskResponse(view, false))
+}
+
+// cancel 处理 POST /api/tasks/:id/cancel。
+func (h *taskHandler) cancel(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	view, err := h.svc.Cancel(c.Request.Context(), user, c.Param("id"))
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, toTaskResponse(view, false))
+}
+
+// nodes 处理 GET /api/nodes。
+func (h *taskHandler) nodes(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	views, err := h.svc.Nodes(c.Request.Context(), user)
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+
+	resp := nodesResponse{Nodes: make([]nodeResponse, 0, len(views))}
+	for _, view := range views {
+		item := nodeResponse{
+			Name:           view.Name,
+			TotalGPUs:      view.TotalGPUs,
+			UsedGPUs:       view.UsedGPUs,
+			FreeGPUs:       view.FreeGPUs,
+			RunningTaskCnt: view.RunningTaskCnt,
+		}
+		if view.RunningTasksVisible {
+			names := view.RunningTasks
+			if names == nil {
+				names = []string{}
+			}
+			item.RunningTasks = &names
+		}
+		resp.Nodes = append(resp.Nodes, item)
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// cluster 处理 GET /api/cluster。
+func (h *taskHandler) cluster(c *gin.Context) {
+	view, err := h.svc.Cluster(c.Request.Context())
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, clusterResponse{
+		TotalGPUs: view.TotalGPUs,
+		UsedGPUs:  view.UsedGPUs,
+		FreeGPUs:  view.FreeGPUs,
+		Queued:    view.Queued,
+		Running:   view.Running,
+	})
+}
+
+func currentUserOrWrite(c *gin.Context) (*domain.User, bool) {
+	user, ok := middleware.CurrentUser(c)
+	if !ok || user == nil {
+		middleware.WriteError(c, domain.ErrUnauthorized)
+		return nil, false
+	}
+	return user, true
+}
+
+func toTaskResponse(view *service.TaskView, includeEvents bool) taskResponse {
+	resp := taskResponse{
+		ID:            view.Task.ID,
+		OwnerID:       view.Task.OwnerID,
+		OwnerUsername: view.OwnerUsername,
+		Name:          view.Task.Name,
+		GPUCount:      view.Task.GPUCount,
+		Status:        view.Task.Status,
+		NodeName:      view.Task.NodeName,
+		DurationSec:   view.Task.DurationSec,
+		CreatedAt:     formatAPITime(view.Task.CreatedAt),
+		StartedAt:     formatAPITimePtr(view.Task.StartedAt),
+		FinishedAt:    formatAPITimePtr(view.Task.FinishedAt),
+		FailReason:    view.Task.FailReason,
+	}
+	if includeEvents {
+		events := make([]taskEventResponse, 0, len(view.Events))
+		for _, item := range view.Events {
+			events = append(events, taskEventResponse{
+				ID:            item.Event.ID,
+				ActorID:       item.Event.ActorID,
+				ActorUsername: item.ActorUsername,
+				Type:          item.Event.Type,
+				Detail:        item.Event.Detail,
+				CreatedAt:     formatAPITime(item.Event.CreatedAt),
+			})
+		}
+		resp.Events = events
+	}
+	return resp
+}
+
+func formatAPITime(value time.Time) string {
+	return value.UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
+func formatAPITimePtr(value *time.Time) *string {
+	if value == nil {
+		return nil
+	}
+	formatted := formatAPITime(*value)
+	return &formatted
 }

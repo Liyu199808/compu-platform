@@ -1,0 +1,547 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	"github.com/Liyu199808/compu-platform/internal/domain"
+)
+
+// TaskWithOwner 是任务与其所有者用户名的组合，管理员列表与详情使用。
+type TaskWithOwner struct {
+	Task          domain.Task
+	OwnerUsername string
+}
+
+// TaskEventWithActor 是事件与操作人用户名的组合；系统事件 ActorUsername 为 nil。
+type TaskEventWithActor struct {
+	Event         domain.TaskEvent
+	ActorUsername *string
+}
+
+// ClusterSummary 是集群汇总视图。
+type ClusterSummary struct {
+	TotalGPUs int
+	UsedGPUs  int
+	Queued    int
+	Running   int
+}
+
+// 编译期确认 *DB 满足跨包共享的 Store 契约（ApplyTransition 在本文件实现）。
+var _ Store = (*DB)(nil)
+
+const taskColumns = `id, owner_id, name, gpu_count, status, node_name, duration_sec, created_at, started_at, finished_at, fail_reason`
+
+const taskColumnsQualified = `t.id, t.owner_id, t.name, t.gpu_count, t.status, t.node_name, t.duration_sec, t.created_at, t.started_at, t.finished_at, t.fail_reason`
+
+// taskScanner 同时由 *sql.Row 与 *sql.Rows 满足。
+type taskScanner interface {
+	Scan(dest ...any) error
+}
+
+// taskExecer 同时由 *sql.DB 与 *sql.Tx 满足，供事件写入复用。
+type taskExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// scanTask 读取一行任务列；extra 用于在任务列之后追加 JOIN 出来的列。
+func scanTask(sc taskScanner, extra ...any) (domain.Task, error) {
+	var (
+		task                              domain.Task
+		status                            string
+		nodeName                          sql.NullString
+		durationSec                       sql.NullInt64
+		createdAt                         string
+		startedAt, finishedAt, failReason sql.NullString
+	)
+
+	dest := []any{
+		&task.ID,
+		&task.OwnerID,
+		&task.Name,
+		&task.GPUCount,
+		&status,
+		&nodeName,
+		&durationSec,
+		&createdAt,
+		&startedAt,
+		&finishedAt,
+		&failReason,
+	}
+	dest = append(dest, extra...)
+
+	if err := sc.Scan(dest...); err != nil {
+		return domain.Task{}, err
+	}
+
+	task.Status = domain.TaskStatus(status)
+	if nodeName.Valid {
+		value := nodeName.String
+		task.NodeName = &value
+	}
+	if durationSec.Valid {
+		value := int(durationSec.Int64)
+		task.DurationSec = &value
+	}
+
+	created, err := parseAuthTime(createdAt)
+	if err != nil {
+		return domain.Task{}, fmt.Errorf("解析任务 created_at 失败：%w", err)
+	}
+	task.CreatedAt = created
+
+	if startedAt.Valid {
+		value, err := parseAuthTime(startedAt.String)
+		if err != nil {
+			return domain.Task{}, fmt.Errorf("解析任务 started_at 失败：%w", err)
+		}
+		task.StartedAt = &value
+	}
+	if finishedAt.Valid {
+		value, err := parseAuthTime(finishedAt.String)
+		if err != nil {
+			return domain.Task{}, fmt.Errorf("解析任务 finished_at 失败：%w", err)
+		}
+		task.FinishedAt = &value
+	}
+	if failReason.Valid {
+		value := failReason.String
+		task.FailReason = &value
+	}
+
+	return task, nil
+}
+
+// CreateTask 在同一个事务内插入任务与 SUBMITTED 事件。
+func (s *DB) CreateTask(ctx context.Context, task domain.Task, event domain.TaskEvent) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开启创建任务事务失败：%w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO tasks(id, owner_id, name, gpu_count, status, node_name, duration_sec,
+		                   created_at, started_at, finished_at, fail_reason)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID,
+		task.OwnerID,
+		task.Name,
+		task.GPUCount,
+		string(task.Status),
+		nullableString(task.NodeName),
+		nullableInt(task.DurationSec),
+		formatAuthTime(task.CreatedAt),
+		nullableTime(task.StartedAt),
+		nullableTime(task.FinishedAt),
+		nullableString(task.FailReason),
+	); err != nil {
+		return fmt.Errorf("插入任务失败：%w", err)
+	}
+
+	if event.TaskID == "" {
+		event.TaskID = task.ID
+	}
+	if err := insertTaskEvent(ctx, tx, event); err != nil {
+		return fmt.Errorf("写入任务提交事件失败：%w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交创建任务事务失败：%w", err)
+	}
+	return nil
+}
+
+// GetTask 按主键查询任务并带出所有者用户名；未找到时返回 sql.ErrNoRows。
+func (s *DB) GetTask(ctx context.Context, id string) (TaskWithOwner, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT `+taskColumnsQualified+`, u.username
+		 FROM tasks t JOIN users u ON u.id = t.owner_id
+		 WHERE t.id = ?`,
+		id,
+	)
+
+	var ownerUsername string
+	task, err := scanTask(row, &ownerUsername)
+	if err != nil {
+		return TaskWithOwner{}, err
+	}
+	return TaskWithOwner{Task: task, OwnerUsername: ownerUsername}, nil
+}
+
+// ListTasksByOwner 返回某用户的任务；status 非 nil 时按状态过滤。
+// 列表按提交时间倒序，最近提交的在前。
+func (s *DB) ListTasksByOwner(ctx context.Context, ownerID string, status *domain.TaskStatus) ([]domain.Task, error) {
+	query := `SELECT ` + taskColumns + ` FROM tasks WHERE owner_id = ?`
+	args := []any{ownerID}
+	if status != nil {
+		query += ` AND status = ?`
+		args = append(args, string(*status))
+	}
+	query += ` ORDER BY created_at DESC, id DESC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询用户任务失败：%w", err)
+	}
+	defer rows.Close()
+
+	tasks := make([]domain.Task, 0)
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取用户任务失败：%w", err)
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历用户任务失败：%w", err)
+	}
+	return tasks, nil
+}
+
+// ListAllTasks 返回全部任务（管理员视图），并带出 owner_username。
+func (s *DB) ListAllTasks(ctx context.Context, status *domain.TaskStatus) ([]TaskWithOwner, error) {
+	query := `SELECT ` + taskColumnsQualified + `, u.username
+		FROM tasks t JOIN users u ON u.id = t.owner_id`
+	args := make([]any, 0, 1)
+	if status != nil {
+		query += ` WHERE t.status = ?`
+		args = append(args, string(*status))
+	}
+	query += ` ORDER BY t.created_at DESC, t.id DESC`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("查询全部任务失败：%w", err)
+	}
+	defer rows.Close()
+
+	tasks := make([]TaskWithOwner, 0)
+	for rows.Next() {
+		var ownerUsername string
+		task, err := scanTask(rows, &ownerUsername)
+		if err != nil {
+			return nil, fmt.Errorf("读取全部任务失败：%w", err)
+		}
+		tasks = append(tasks, TaskWithOwner{Task: task, OwnerUsername: ownerUsername})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历全部任务失败：%w", err)
+	}
+	return tasks, nil
+}
+
+// ListQueued 返回所有排队任务，按 (created_at, id) 升序，供调度器使用。
+func (s *DB) ListQueued(ctx context.Context) ([]domain.Task, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+taskColumns+` FROM tasks WHERE status = 'QUEUED'
+		 ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("查询排队任务失败：%w", err)
+	}
+	defer rows.Close()
+
+	tasks := make([]domain.Task, 0)
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取排队任务失败：%w", err)
+		}
+		tasks = append(tasks, task)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历排队任务失败：%w", err)
+	}
+	return tasks, nil
+}
+
+// FreeGPUsByNode 返回每个节点的空闲 GPU 数；占用由 RUNNING 任务实时聚合派生。
+func (s *DB) FreeGPUsByNode(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT n.name, n.total_gpus - COALESCE(SUM(t.gpu_count), 0)
+		 FROM nodes n
+		 LEFT JOIN tasks t ON t.node_name = n.name AND t.status = 'RUNNING'
+		 GROUP BY n.name, n.total_gpus
+		 ORDER BY n.name`)
+	if err != nil {
+		return nil, fmt.Errorf("查询节点空闲 GPU 失败：%w", err)
+	}
+	defer rows.Close()
+
+	free := make(map[string]int)
+	for rows.Next() {
+		var name string
+		var count int
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, fmt.Errorf("读取节点空闲 GPU 失败：%w", err)
+		}
+		free[name] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历节点空闲 GPU 失败：%w", err)
+	}
+	return free, nil
+}
+
+// ListDueTasks 返回 now 时刻已到期的 RUNNING 任务。
+// 到期判断在 Go 内完成，避免依赖 SQLite 日期函数对时间文本的解析差异。
+func (s *DB) ListDueTasks(ctx context.Context, now time.Time) ([]domain.Task, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+taskColumns+` FROM tasks
+		 WHERE status = 'RUNNING' AND duration_sec IS NOT NULL AND duration_sec > 0
+		   AND started_at IS NOT NULL
+		 ORDER BY started_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("查询到期任务失败：%w", err)
+	}
+	defer rows.Close()
+
+	due := make([]domain.Task, 0)
+	for rows.Next() {
+		task, err := scanTask(rows)
+		if err != nil {
+			return nil, fmt.Errorf("读取到期任务失败：%w", err)
+		}
+		if task.StartedAt == nil || task.DurationSec == nil {
+			continue
+		}
+		deadline := task.StartedAt.Add(time.Duration(*task.DurationSec) * time.Second)
+		if !deadline.After(now) {
+			due = append(due, task)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历到期任务失败：%w", err)
+	}
+	return due, nil
+}
+
+// ListEvents 返回任务时间线，带出操作人用户名；按事件 id 升序。
+func (s *DB) ListEvents(ctx context.Context, taskID string) ([]TaskEventWithActor, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT e.id, e.task_id, e.actor_id, e.type, e.detail, e.created_at, u.username
+		 FROM task_events e
+		 LEFT JOIN users u ON u.id = e.actor_id
+		 WHERE e.task_id = ?
+		 ORDER BY e.id ASC`,
+		taskID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询任务事件失败：%w", err)
+	}
+	defer rows.Close()
+
+	events := make([]TaskEventWithActor, 0)
+	for rows.Next() {
+		var (
+			event         domain.TaskEvent
+			actorID       sql.NullString
+			detail        sql.NullString
+			createdAt     string
+			actorUsername sql.NullString
+		)
+		if err := rows.Scan(&event.ID, &event.TaskID, &actorID, &event.Type, &detail, &createdAt, &actorUsername); err != nil {
+			return nil, fmt.Errorf("读取任务事件失败：%w", err)
+		}
+
+		if actorID.Valid {
+			value := actorID.String
+			event.ActorID = &value
+		}
+		event.Detail = detail.String
+		parsed, err := parseAuthTime(createdAt)
+		if err != nil {
+			return nil, fmt.Errorf("解析任务事件 created_at 失败：%w", err)
+		}
+		event.CreatedAt = parsed
+		if actorUsername.Valid {
+			value := actorUsername.String
+			events = append(events, TaskEventWithActor{Event: event, ActorUsername: &value})
+			continue
+		}
+		events = append(events, TaskEventWithActor{Event: event})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历任务事件失败：%w", err)
+	}
+	return events, nil
+}
+
+// ListNodeUsage 返回每个节点的总量与实时占用。
+func (s *DB) ListNodeUsage(ctx context.Context) ([]domain.NodeUsage, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT n.name, n.total_gpus,
+		        COALESCE(SUM(t.gpu_count), 0),
+		        COUNT(t.id)
+		 FROM nodes n
+		 LEFT JOIN tasks t ON t.node_name = n.name AND t.status = 'RUNNING'
+		 GROUP BY n.name, n.total_gpus
+		 ORDER BY n.name`)
+	if err != nil {
+		return nil, fmt.Errorf("查询节点使用情况失败：%w", err)
+	}
+	defer rows.Close()
+
+	usages := make([]domain.NodeUsage, 0)
+	for rows.Next() {
+		var usage domain.NodeUsage
+		if err := rows.Scan(&usage.Name, &usage.TotalGPUs, &usage.UsedGPUs, &usage.RunningTaskCnt); err != nil {
+			return nil, fmt.Errorf("读取节点使用情况失败：%w", err)
+		}
+		usages = append(usages, usage)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历节点使用情况失败：%w", err)
+	}
+	return usages, nil
+}
+
+// ListRunningTaskNamesByNode 返回每个节点上 RUNNING 任务名，供管理员节点视图使用。
+func (s *DB) ListRunningTaskNamesByNode(ctx context.Context) (map[string][]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT node_name, name FROM tasks
+		 WHERE status = 'RUNNING' AND node_name IS NOT NULL
+		 ORDER BY node_name, created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("查询运行中任务名失败：%w", err)
+	}
+	defer rows.Close()
+
+	names := make(map[string][]string)
+	for rows.Next() {
+		var node, name string
+		if err := rows.Scan(&node, &name); err != nil {
+			return nil, fmt.Errorf("读取运行中任务名失败：%w", err)
+		}
+		names[node] = append(names[node], name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历运行中任务名失败：%w", err)
+	}
+	return names, nil
+}
+
+// ClusterStats 汇总集群总量、已用 GPU、排队数与运行数。
+func (s *DB) ClusterStats(ctx context.Context) (ClusterSummary, error) {
+	var stats ClusterSummary
+	err := s.db.QueryRowContext(ctx,
+		`SELECT
+		   COALESCE((SELECT SUM(total_gpus) FROM nodes), 0),
+		   COALESCE((SELECT SUM(gpu_count) FROM tasks WHERE status = 'RUNNING'), 0),
+		   (SELECT COUNT(*) FROM tasks WHERE status = 'QUEUED'),
+		   (SELECT COUNT(*) FROM tasks WHERE status = 'RUNNING')`,
+	).Scan(&stats.TotalGPUs, &stats.UsedGPUs, &stats.Queued, &stats.Running)
+	if err != nil {
+		return ClusterSummary{}, fmt.Errorf("查询集群汇总失败：%w", err)
+	}
+	return stats, nil
+}
+
+// MaxNodeGPUs 返回所有节点中最大的单节点 GPU 容量，供提交校验使用。
+func (s *DB) MaxNodeGPUs(ctx context.Context) (int, error) {
+	var maxGPUs int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(total_gpus), 0) FROM nodes`,
+	).Scan(&maxGPUs); err != nil {
+		return 0, fmt.Errorf("查询节点最大 GPU 数失败：%w", err)
+	}
+	return maxGPUs, nil
+}
+
+// ApplyTransition 是唯一的状态写入原语：
+// 在事务内按 From 做 CAS 更新，成功（影响 1 行）时写事件；否则不写事件并返回 false。
+func (s *DB) ApplyTransition(ctx context.Context, tr domain.Transition) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("开启状态转移事务失败：%w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	result, err := tx.ExecContext(ctx,
+		`UPDATE tasks SET
+		   status      = ?,
+		   node_name   = COALESCE(?, node_name),
+		   started_at  = COALESCE(?, started_at),
+		   finished_at = COALESCE(?, finished_at)
+		 WHERE id = ? AND status = ?`,
+		string(tr.To),
+		nullableString(tr.NodeName),
+		nullableTime(tr.StartedAt),
+		nullableTime(tr.FinishedAt),
+		tr.TaskID,
+		string(tr.From),
+	)
+	if err != nil {
+		return false, fmt.Errorf("更新任务状态失败：%w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("读取状态转移影响行数失败：%w", err)
+	}
+	if affected == 0 {
+		// 状态已被并发改掉：不写事件，交由调用方按当前状态决定幂等或冲突。
+		return false, nil
+	}
+
+	event := tr.Event
+	if event.TaskID == "" {
+		event.TaskID = tr.TaskID
+	}
+	if err := insertTaskEvent(ctx, tx, event); err != nil {
+		return false, fmt.Errorf("写入状态转移事件失败：%w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("提交状态转移事务失败：%w", err)
+	}
+	return true, nil
+}
+
+// insertTaskEvent 写入一条任务事件；时间零值时使用当前 UTC。
+func insertTaskEvent(ctx context.Context, ex taskExecer, event domain.TaskEvent) error {
+	createdAt := event.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now().UTC()
+	}
+	_, err := ex.ExecContext(ctx,
+		`INSERT INTO task_events(task_id, actor_id, type, detail, created_at)
+		 VALUES(?, ?, ?, ?, ?)`,
+		event.TaskID,
+		nullableString(event.ActorID),
+		event.Type,
+		event.Detail,
+		formatAuthTime(createdAt),
+	)
+	return err
+}
+
+// nullableString 把可空字符串转成驱动可写入的值。
+func nullableString(value *string) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+// nullableInt 把可空整数转成驱动可写入的值。
+func nullableInt(value *int) any {
+	if value == nil {
+		return nil
+	}
+	return *value
+}
+
+// nullableTime 把可空时间格式化为 UTC RFC3339 文本。
+func nullableTime(value *time.Time) any {
+	if value == nil {
+		return nil
+	}
+	return formatAuthTime(*value)
+}
