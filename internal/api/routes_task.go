@@ -32,8 +32,12 @@ func RegisterTaskRoutes(rg *gin.RouterGroup, deps *Deps) {
 	}
 
 	authSvc := service.NewAuthService(deps.Store, cfg, clk)
-	sched := scheduler.New(deps.Store, clk)
-	svc := service.NewTaskService(deps.Store, sched, clk)
+	svc := deps.TaskService
+	if svc == nil {
+		// 未注入时保持旧行为，便于既有测试与独立路由构造。
+		sched := scheduler.New(deps.Store, clk)
+		svc = service.NewTaskService(deps.Store, sched, clk)
+	}
 
 	handler := &taskHandler{svc: svc}
 	requireAuth := middleware.RequireAuth(authSvc)

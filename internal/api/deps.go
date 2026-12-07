@@ -4,14 +4,16 @@ package api
 import (
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/config"
+	"github.com/Liyu199808/compu-platform/internal/service"
 	"github.com/Liyu199808/compu-platform/internal/store"
 )
 
 // Deps 是路由层可用的依赖集合。
-// T0 只放已确定的依赖；后续任务在自己的 Register*Routes 内构造 service。
-// 若 T4/T6 需要跨路由共享 scheduler/eventhub，按 TASKS §0.2 开独立契约 PR 扩展。
+// TaskService 由 main 构造并在 HTTP 路由与 executor 之间共享，确保
+// scheduler 的进程内互斥锁只有一份实例；为 nil 时路由层自行构造（测试兼容）。
 type Deps struct {
-	Config *config.Config
-	Store  *store.DB
-	Clock  clock.Clock
+	Config      *config.Config
+	Store       *store.DB
+	Clock       clock.Clock
+	TaskService *service.TaskService
 }
