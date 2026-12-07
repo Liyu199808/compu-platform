@@ -1,0 +1,588 @@
+/* T5 仪表盘样式。所有选择器使用 dash- 前缀，避免修改全局样式。 */
+
+.dashboard {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.dash-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.dash-header .panel__title {
+  margin-bottom: var(--space-1);
+}
+
+.dash-muted {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.dash-danger-text {
+  color: var(--color-danger);
+}
+
+.dash-loading,
+.dash-empty {
+  padding: var(--space-4) 0;
+  color: var(--color-text-muted);
+}
+
+.dash-error {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius-md);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.dash-banner {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+  font-size: 13px;
+}
+
+/* ---------- KPI ---------- */
+
+.dash-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.dash-kpi-card {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dash-kpi-card__label {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.dash-kpi-card__value {
+  font-size: 28px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+/* ---------- 区块与卡片 ---------- */
+
+.dash-section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.dash-section__title,
+.dash-node-card__name,
+.dash-events-section__title {
+  margin: 0;
+}
+
+.dash-section__title {
+  font-size: 16px;
+}
+
+.dash-card {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dash-node-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--space-4);
+}
+
+.dash-node-card {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.dash-node-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.dash-node-card__name {
+  font-size: 15px;
+}
+
+.dash-node-card__meta {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.dash-node-card__tasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.dash-chip {
+  max-width: 100%;
+  padding: 1px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 提交表单 ---------- */
+
+.dash-submit-form {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dash-submit-form__actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* ---------- 进度条 ---------- */
+
+.dash-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 120px;
+}
+
+.dash-progress {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-surface-muted);
+  overflow: hidden;
+}
+
+.dash-progress__fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width var(--transition);
+}
+
+.dash-progress__fill--info {
+  background: var(--color-info);
+}
+
+.dash-progress__fill--success {
+  background: var(--color-success);
+}
+
+.dash-progress__fill--warning {
+  background: var(--color-warning);
+}
+
+.dash-progress__fill--danger {
+  background: var(--color-danger);
+}
+
+.dash-progress__fill--neutral {
+  background: var(--color-border-strong);
+}
+
+.dash-progress__text {
+  min-width: 3.2ch;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.dash-progress-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 140px;
+}
+
+.dash-progress-note {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+/* ---------- 任务表 ---------- */
+
+.dash-table-block {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.dash-table-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.dash-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.dash-filter__label {
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dash-select {
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.dash-select:focus {
+  outline: none;
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.dash-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.dash-table th,
+.dash-table td {
+  padding: 10px var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.dash-table th {
+  position: sticky;
+  top: 0;
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.dash-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.dash-table tbody tr:hover {
+  background: var(--color-surface-muted);
+}
+
+.dash-name-btn {
+  max-width: 240px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-primary);
+  font-weight: 600;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.dash-name-btn:hover {
+  text-decoration: underline;
+}
+
+.dash-owner {
+  display: inline-block;
+  max-width: 160px;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.dash-sort-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.dash-sort-btn:hover {
+  color: var(--color-text);
+}
+
+.dash-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.dash-actions .dash-btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.dash-empty {
+  text-align: center;
+}
+
+.dash-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 详情抽屉 ---------- */
+
+.dash-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(0 0 0 / 45%);
+}
+
+.dash-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(540px, 100%);
+  height: 100%;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+  animation: dash-drawer-in 180ms ease;
+}
+
+.dash-drawer:focus {
+  outline: none;
+}
+
+.dash-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.dash-drawer__title {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.dash-drawer__close {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--color-text-muted);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.dash-drawer__close:hover {
+  color: var(--color-text);
+}
+
+.dash-drawer__body {
+  display: grid;
+  flex: 1;
+  gap: var(--space-4);
+  align-content: start;
+  padding: var(--space-5);
+  overflow-y: auto;
+}
+
+@keyframes dash-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-drawer {
+    animation: none;
+  }
+}
+
+.dash-detail-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.dash-detail-id {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.dash-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.dash-meta > div {
+  min-width: 0;
+}
+
+.dash-meta dt {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dash-meta dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.dash-events-section {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.dash-events-section__title {
+  font-size: 15px;
+}
+
+.dash-events {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dash-event {
+  position: relative;
+  padding-left: var(--space-4);
+  border-left: 2px solid var(--color-border);
+}
+
+.dash-event::before {
+  position: absolute;
+  top: 6px;
+  left: -5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  content: '';
+}
+
+.dash-event__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.dash-event__type {
+  font-weight: 600;
+}
+
+.dash-event__body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.dash-event__actor {
+  color: var(--color-text);
+}
+
+/* ---------- 响应式 ---------- */
+
+@media (max-width: 720px) {
+  .dash-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dash-submit-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dash-submit-form__actions {
+    grid-column: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .dash-drawer {
+    width: 100%;
+  }
+
+  .dash-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dash-table-toolbar {
+    align-items: flex-start;
+  }
+}

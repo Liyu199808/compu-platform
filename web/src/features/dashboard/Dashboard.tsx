@@ -1,14 +1,180 @@
-/**
- * T3 占位文件：合并后 web/src/features/dashboard/** 归 T5 所有。
- * 契约：AppShell 以 <Dashboard /> 无 props 渲染；T5 可直接替换本文件内容。
- */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Button } from '../../components/Button'
+import { useToast } from '../../components/Toast'
+import { isAbortError } from '../../lib/api'
+import {
+  cancelTask,
+  completeTask,
+  formatClock,
+  isTaskGoneError,
+  isUnauthorizedError,
+  maxNodeGpus,
+  toUserMessage,
+} from '../../lib/tasks'
+import type { Task, TaskAction } from '../../lib/tasks'
+import { useAuth } from '../auth/AuthProvider'
+import { KpiCards } from './KpiCards'
+import { NodeCards } from './NodeCards'
+import { SubmitTaskForm } from './SubmitTaskForm'
+import { TaskDetailDrawer } from './TaskDetailDrawer'
+import { TaskTable } from './TaskTable'
+import { useDashboardData } from './useDashboardData'
+import './dashboard.css'
+
 export function Dashboard() {
+  const { user } = useAuth()
+  const { pushToast } = useToast()
+  const {
+    tasks,
+    nodes,
+    cluster,
+    loading,
+    refreshing,
+    loadError,
+    backgroundError,
+    lastUpdatedAt,
+    refresh,
+    applyTaskUpdate,
+  } = useDashboardData()
+
+  const isAdmin = user?.role === 'ADMIN'
+  const maxGpus = maxNodeGpus(nodes)
+
+  const [pendingActions, setPendingActions] = useState<Record<string, TaskAction>>({})
+  const pendingRef = useRef(new Set<string>())
+  const actionControllersRef = useRef(new Map<string, AbortController>())
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [detailRefreshKey, setDetailRefreshKey] = useState(0)
+
+  useEffect(() => {
+    const controllers = actionControllersRef.current
+    return () => {
+      controllers.forEach((controller) => controller.abort())
+      controllers.clear()
+    }
+  }, [])
+
+  const handleAction = useCallback(
+    async (task: Task, action: TaskAction) => {
+      if (pendingRef.current.has(task.id)) return
+      pendingRef.current.add(task.id)
+      setPendingActions((current) => ({ ...current, [task.id]: action }))
+
+      const controller = new AbortController()
+      actionControllersRef.current.set(task.id, controller)
+
+      try {
+        const updated =
+          action === 'complete'
+            ? await completeTask(task.id, controller.signal)
+            : await cancelTask(task.id, controller.signal)
+        applyTaskUpdate(updated)
+        pushToast(action === 'complete' ? '任务已完成' : '任务已取消', 'success')
+        if (selectedTaskId === task.id) setDetailRefreshKey((key) => key + 1)
+        refresh()
+      } catch (error) {
+        if (isAbortError(error) || controller.signal.aborted || isUnauthorizedError(error)) return
+        pushToast(toUserMessage(error), 'error')
+        refresh()
+        if (selectedTaskId === task.id) {
+          if (isTaskGoneError(error)) {
+            setSelectedTaskId(null)
+          } else {
+            setDetailRefreshKey((key) => key + 1)
+          }
+        }
+      } finally {
+        pendingRef.current.delete(task.id)
+        actionControllersRef.current.delete(task.id)
+        setPendingActions((current) => {
+          const next = { ...current }
+          delete next[task.id]
+          return next
+        })
+      }
+    },
+    [applyTaskUpdate, pushToast, refresh, selectedTaskId],
+  )
+
+  const handleOpenTask = useCallback((taskId: string) => {
+    setSelectedTaskId(taskId)
+  }, [])
+
+  const handleCloseDrawer = useCallback(() => {
+    setSelectedTaskId(null)
+  }, [])
+
+  const initialLoading = loading && tasks.length === 0 && !loadError
+
   return (
-    <section className="panel" aria-labelledby="dashboard-title">
-      <h2 className="panel__title" id="dashboard-title">
-        仪表盘
-      </h2>
-      <p className="panel__placeholder">仪表盘将在后续任务（T5）中接入。</p>
+    <section className="dashboard" aria-labelledby="dashboard-title">
+      <header className="dash-header">
+        <div>
+          <h2 className="panel__title" id="dashboard-title">
+            仪表盘
+          </h2>
+          <p className="dash-muted">
+            {lastUpdatedAt === null ? '正在加载…' : `最后更新 ${formatClock(lastUpdatedAt)}`}
+          </p>
+        </div>
+        <Button variant="secondary" onClick={refresh} loading={refreshing}>
+          刷新
+        </Button>
+      </header>
+
+      {initialLoading ? (
+        <p className="dash-loading" role="status">
+          正在加载仪表盘…
+        </p>
+      ) : loadError && tasks.length === 0 ? (
+        <div className="dash-error" role="alert">
+          <p>{loadError}</p>
+          <Button onClick={refresh}>重试</Button>
+        </div>
+      ) : (
+        <>
+          {backgroundError && (
+            <div className="dash-banner" role="status">
+              刷新失败：{backgroundError}
+            </div>
+          )}
+
+          <KpiCards cluster={cluster} />
+
+          <section className="dash-section" aria-labelledby="dash-nodes-title">
+            <h3 className="dash-section__title" id="dash-nodes-title">
+              节点
+            </h3>
+            <NodeCards nodes={nodes} isAdmin={isAdmin} />
+          </section>
+
+          <section className="dash-section" aria-labelledby="dash-submit-title">
+            <h3 className="dash-section__title" id="dash-submit-title">
+              提交任务
+            </h3>
+            <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refresh} />
+          </section>
+
+          <section className="dash-section" aria-labelledby="dash-tasks-title">
+            <h3 className="dash-section__title" id="dash-tasks-title">
+              任务
+            </h3>
+            <TaskTable
+              tasks={tasks}
+              isAdmin={isAdmin}
+              pendingActions={pendingActions}
+              onOpenTask={handleOpenTask}
+              onAction={handleAction}
+            />
+          </section>
+        </>
+      )}
+
+      <TaskDetailDrawer
+        taskId={selectedTaskId}
+        refreshKey={detailRefreshKey}
+        onClose={handleCloseDrawer}
+      />
     </section>
   )
 }
