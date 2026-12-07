@@ -10,8 +10,9 @@ import {
   register as apiRegister,
   setUnauthorizedHandler,
   toErrorMessage,
+  updateMe as apiUpdateMe,
 } from '../../lib/api'
-import type { LoginInput, RegisterInput } from '../../lib/api'
+import type { LoginInput, RegisterInput, UpdateProfileInput } from '../../lib/api'
 import type { AuthUser } from '../../types'
 
 interface AuthContextValue {
@@ -20,6 +21,7 @@ interface AuthContextValue {
   login: (input: LoginInput) => Promise<void>
   register: (input: RegisterInput) => Promise<void>
   logout: () => Promise<void>
+  updateProfile: (input: UpdateProfileInput) => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -82,9 +84,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  const updateProfile = useCallback(async (input: UpdateProfileInput) => {
+    setUser(await apiUpdateMe(input))
+  }, [])
+
   const value = useMemo(
-    () => ({ user, initializing, login, register, logout }),
-    [user, initializing, login, register, logout],
+    () => ({ user, initializing, login, register, logout, updateProfile }),
+    [user, initializing, login, register, logout, updateProfile],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

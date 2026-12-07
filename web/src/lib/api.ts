@@ -1,4 +1,4 @@
-import type { AuthUser } from '../types'
+import type { AdminUser, AuthUser } from '../types'
 
 interface ApiErrorEnvelope {
   error?: {
@@ -25,6 +25,8 @@ export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
   body?: unknown
   signal?: AbortSignal
+  /** 额外请求头（例如提交任务的 Idempotency-Key）。 */
+  headers?: Record<string, string>
   /** 登录、注册、启动探测等请求不应触发全局“会话过期”回调。 */
   skipAuthHandler?: boolean
 }
@@ -65,10 +67,13 @@ export async function request<T>(
   path: `/api/${string}`,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { method = 'GET', body, signal, skipAuthHandler = false } = options
+  const { method = 'GET', body, signal, headers: extraHeaders, skipAuthHandler = false } = options
   const headers = new Headers({ Accept: 'application/json' })
   if (body !== undefined) {
     headers.set('Content-Type', 'application/json')
+  }
+  for (const [name, value] of Object.entries(extraHeaders ?? {})) {
+    headers.set(name, value)
   }
 
   let response: Response
@@ -197,4 +202,20 @@ export async function register(input: RegisterInput): Promise<AuthUser> {
 export function logout(): Promise<void> {
   // 空对象确保带上 Content-Type: application/json，满足 CSRFGuard。
   return request<void>('/api/auth/logout', { method: 'POST', body: {} })
+}
+
+export interface UpdateProfileInput {
+  email?: string | null
+  email_notify?: boolean
+}
+
+export function updateMe(input: UpdateProfileInput): Promise<AuthUser> {
+  return request<AuthUser>('/api/auth/me', { method: 'PATCH', body: input })
+}
+
+/** 管理员只读用户目录；普通用户会收到 403。 */
+export function listUsers(signal?: AbortSignal): Promise<AdminUser[]> {
+  return request<{ users: AdminUser[] }>('/api/users', { signal }).then(
+    (body) => body.users ?? [],
+  )
 }

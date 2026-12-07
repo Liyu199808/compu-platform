@@ -3,7 +3,8 @@ import { ApiError, describeApiError, request, toErrorMessage } from './api'
 // ---------- 领域类型（DESIGN §7.2 / internal/api/routes_task.go） ----------
 
 export type TaskStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELED'
-export type TaskFilter = TaskStatus | 'ALL'
+/** ACTIVE = QUEUED + RUNNING；ALL = 全部。 */
+export type TaskFilter = TaskStatus | 'ACTIVE' | 'ALL'
 export type SortDirection = 'desc' | 'asc'
 export type TaskAction = 'complete' | 'cancel'
 /** 与 components/Badge.tsx 的 BadgeTone 字面量保持一致（该类型未导出）。 */
@@ -66,6 +67,21 @@ export const TASK_STATUSES: readonly TaskStatus[] = [
   'CANCELED',
 ]
 
+export interface TaskTab {
+  key: TaskFilter
+  label: string
+}
+
+/** 任务表状态标签页；默认第一个“进行中”。 */
+export const TASK_TABS: readonly TaskTab[] = [
+  { key: 'ACTIVE', label: '进行中' },
+  { key: 'QUEUED', label: '排队中' },
+  { key: 'RUNNING', label: '运行中' },
+  { key: 'COMPLETED', label: '已完成' },
+  { key: 'CANCELED', label: '已取消' },
+  { key: 'ALL', label: '全部' },
+]
+
 const STATUS_LABELS: Record<TaskStatus, string> = {
   QUEUED: '排队中',
   RUNNING: '运行中',
@@ -93,8 +109,33 @@ export function getTask(id: string, signal?: AbortSignal): Promise<Task> {
   return request<Task>(`/api/tasks/${encodeURIComponent(id)}` as const, { signal })
 }
 
-export function createTask(input: CreateTaskInput, signal?: AbortSignal): Promise<Task> {
-  return request<Task>('/api/tasks', { method: 'POST', body: input, signal })
+export function createTask(
+  input: CreateTaskInput,
+  idempotencyKey?: string,
+  signal?: AbortSignal,
+): Promise<Task> {
+  return request<Task>('/api/tasks', {
+    method: 'POST',
+    body: input,
+    signal,
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+  })
+}
+
+/** 生成一次逻辑提交的幂等键；重试时复用，新的提交意图重新生成。 */
+export function newIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
 }
 
 /** 空对象确保请求带 JSON Content-Type，满足后端 CSRFGuard。 */
@@ -223,7 +264,11 @@ export function taskProgress(task: Task, nowMs: number): number | null {
 }
 
 export function filterTasks(tasks: readonly Task[], filter: TaskFilter): Task[] {
-  return filter === 'ALL' ? [...tasks] : tasks.filter((task) => task.status === filter)
+  if (filter === 'ALL') return [...tasks]
+  if (filter === 'ACTIVE') {
+    return tasks.filter((task) => task.status === 'QUEUED' || task.status === 'RUNNING')
+  }
+  return tasks.filter((task) => task.status === filter)
 }
 
 /** 默认 desc = 新任务在前（与后端 created_at DESC, id DESC 一致）。 */

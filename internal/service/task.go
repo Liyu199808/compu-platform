@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,6 +29,7 @@ const (
 // 注意：service 包已有认证用的 Store 接口，这里必须使用不同名字。
 type TaskStore interface {
 	CreateTask(ctx context.Context, task domain.Task, event domain.TaskEvent) error
+	CreateTaskIdempotent(ctx context.Context, task domain.Task, event domain.TaskEvent, key, requestHash string) (store.IdempotentCreateResult, error)
 	GetTask(ctx context.Context, id string) (store.TaskWithOwner, error)
 	ListTasksByOwner(ctx context.Context, ownerID string, status *domain.TaskStatus) ([]domain.Task, error)
 	ListAllTasks(ctx context.Context, status *domain.TaskStatus) ([]store.TaskWithOwner, error)
@@ -107,27 +111,38 @@ const (
 )
 
 // Submit 校验输入、写入 QUEUED 任务与 SUBMITTED 事件，然后尝试调度一次。
+// 不带幂等键的旧路径；带键提交走 SubmitWithIdempotency。
 func (s *TaskService) Submit(ctx context.Context, owner *domain.User, in SubmitInput) (*TaskView, error) {
+	view, _, err := s.SubmitWithIdempotency(ctx, owner, in, "")
+	return view, err
+}
+
+// SubmitWithIdempotency 是带可选 Idempotency-Key 的提交入口。
+// key 为空时保持旧行为；key 非空时按 (owner_id, key) 去重：
+//   - 首次：创建任务、触发一次调度，replayed=false；
+//   - 重放：返回原任务，不重复调度、不重复发通知，replayed=true；
+//   - 同 key 不同请求：ErrIdempotencyKeyReused。
+func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.User, in SubmitInput, idempotencyKey string) (*TaskView, bool, error) {
 	if owner == nil {
-		return nil, domain.ErrUnauthorized
+		return nil, false, domain.ErrUnauthorized
 	}
 
 	name := strings.TrimSpace(in.Name)
 	if length := utf8.RuneCountInString(name); length < 1 || length > taskNameMaxRunes {
-		return nil, domain.ErrInvalidName
+		return nil, false, domain.ErrInvalidName
 	}
 
 	maxGPUs, err := s.store.MaxNodeGPUs(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("查询节点容量失败：%w", err)
+		return nil, false, fmt.Errorf("查询节点容量失败：%w", err)
 	}
 	if in.GPUCount < 1 || in.GPUCount > maxGPUs {
-		return nil, domain.NewError(400, "INVALID_GPU_COUNT",
+		return nil, false, domain.NewError(400, "INVALID_GPU_COUNT",
 			fmt.Sprintf("GPU 数量必须在 1 到 %d 之间", maxGPUs))
 	}
 
 	if in.DurationSec != nil && (*in.DurationSec < 1 || *in.DurationSec > taskDurationMax) {
-		return nil, domain.ErrInvalidDuration
+		return nil, false, domain.ErrInvalidDuration
 	}
 
 	now := s.now()
@@ -148,12 +163,39 @@ func (s *TaskService) Submit(ctx context.Context, owner *domain.User, in SubmitI
 		Detail:    "提交任务",
 		CreatedAt: now,
 	}
-	if err := s.store.CreateTask(ctx, task, event); err != nil {
-		return nil, fmt.Errorf("创建任务失败：%w", err)
+
+	if idempotencyKey == "" {
+		if err := s.store.CreateTask(ctx, task, event); err != nil {
+			return nil, false, fmt.Errorf("创建任务失败：%w", err)
+		}
+		s.runScheduler(ctx)
+		view, err := s.taskView(ctx, task.ID)
+		return view, false, err
 	}
 
-	s.runScheduler(ctx)
-	return s.taskView(ctx, task.ID)
+	res, err := s.store.CreateTaskIdempotent(ctx, task, event, idempotencyKey,
+		taskRequestHash(name, in.GPUCount, in.DurationSec))
+	if err != nil {
+		return nil, false, err
+	}
+	view, err := s.taskView(ctx, res.TaskID)
+	if err != nil {
+		return nil, res.Replayed, err
+	}
+	if !res.Replayed {
+		s.runScheduler(ctx)
+	}
+	return view, res.Replayed, nil
+}
+
+// taskRequestHash 规范化提交字段，用于识别“同 key 不同请求”。
+func taskRequestHash(name string, gpuCount int, duration *int) string {
+	durationPart := "-"
+	if duration != nil {
+		durationPart = strconv.Itoa(*duration)
+	}
+	sum := sha256.Sum256([]byte("v1|" + name + "|" + strconv.Itoa(gpuCount) + "|" + durationPart))
+	return hex.EncodeToString(sum[:])
 }
 
 // Complete 由用户或管理员完成 RUNNING 任务；终止态语义见 DESIGN §4.1。

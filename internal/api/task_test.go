@@ -72,6 +72,12 @@ func (e *taskTestEnv) newClient() *http.Client {
 // do 发送 JSON 请求；非 GET 自动带 Content-Type（满足 CSRFGuard）。
 func (e *taskTestEnv) do(client *http.Client, method, path string, body any) (*http.Response, []byte) {
 	e.t.Helper()
+	return e.doWithHeaders(client, method, path, body, nil)
+}
+
+// doWithHeaders 额外附加请求头（例如 Idempotency-Key）。
+func (e *taskTestEnv) doWithHeaders(client *http.Client, method, path string, body any, headers map[string]string) (*http.Response, []byte) {
+	e.t.Helper()
 
 	var payload []byte
 	if body != nil {
@@ -88,6 +94,9 @@ func (e *taskTestEnv) do(client *http.Client, method, path string, body any) (*h
 	}
 	if method != http.MethodGet {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
 
 	resp, err := client.Do(req)
@@ -629,4 +638,64 @@ func TestTaskAPIDetailEvents(t *testing.T) {
 	if detail.Events[2].ActorUsername == nil || *detail.Events[2].ActorUsername != "alice" {
 		t.Fatalf("COMPLETED 事件 actor 应为 alice：%+v", detail.Events[2])
 	}
+}
+
+// TestTaskAPISubmitIdempotencyKey 验证提交幂等键的 HTTP 语义。
+func TestTaskAPISubmitIdempotencyKey(t *testing.T) {
+	env := newTaskTestEnv(t)
+	client := env.newClient()
+	env.register(client, "idemuser", "")
+
+	body := map[string]any{"name": "same-name", "gpu_count": 1}
+	key := map[string]string{"Idempotency-Key": "key-1"}
+
+	resp, data := env.doWithHeaders(client, http.MethodPost, "/api/tasks", body, key)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("首次提交状态码 = %d，期望 201（body=%s）", resp.StatusCode, data)
+	}
+	if got := resp.Header.Get("Idempotent-Replay"); got != "" {
+		t.Fatalf("首次提交不应带 Idempotent-Replay，实际 %q", got)
+	}
+	first := taskTestDecodeTask(t, data)
+
+	resp, data = env.doWithHeaders(client, http.MethodPost, "/api/tasks", body, key)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("重放状态码 = %d，期望 200（body=%s）", resp.StatusCode, data)
+	}
+	if got := resp.Header.Get("Idempotent-Replay"); got != "true" {
+		t.Fatalf("重放应带 Idempotent-Replay: true，实际 %q", got)
+	}
+	replay := taskTestDecodeTask(t, data)
+	if replay.ID != first.ID {
+		t.Fatalf("重放返回了不同任务：got=%s want=%s", replay.ID, first.ID)
+	}
+
+	resp, data = env.do(client, http.MethodGet, "/api/tasks", nil)
+	var list struct {
+		Tasks []taskTestTask `json:"tasks"`
+	}
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatalf("解析任务列表失败：%v（body=%s）", err, data)
+	}
+	if len(list.Tasks) != 1 {
+		t.Fatalf("重放后任务数 = %d，期望 1", len(list.Tasks))
+	}
+
+	resp, data = env.doWithHeaders(client, http.MethodPost, "/api/tasks",
+		map[string]any{"name": "same-name", "gpu_count": 2}, key)
+	taskTestRequireError(t, resp, data, http.StatusConflict, "IDEMPOTENCY_KEY_REUSED")
+
+	resp, data = env.doWithHeaders(client, http.MethodPost, "/api/tasks", body,
+		map[string]string{"Idempotency-Key": "key-2"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("不同 key 状态码 = %d，期望 201（body=%s）", resp.StatusCode, data)
+	}
+	second := taskTestDecodeTask(t, data)
+	if second.ID == first.ID {
+		t.Fatalf("不同 key 应创建新任务，实际复用了 %s", first.ID)
+	}
+
+	resp, data = env.doWithHeaders(client, http.MethodPost, "/api/tasks", body,
+		map[string]string{"Idempotency-Key": "bad key!"})
+	taskTestRequireError(t, resp, data, http.StatusBadRequest, "INVALID_IDEMPOTENCY_KEY")
 }

@@ -67,7 +67,7 @@ func TestOpenAppliesMigrations(t *testing.T) {
 
 	requireContainsAll(t,
 		queryStrings(t, db, `SELECT name FROM sqlite_master WHERE type = 'table'`),
-		"users", "sessions", "nodes", "tasks", "task_events", "schema_migrations",
+		"users", "sessions", "nodes", "tasks", "task_events", "idempotency_keys", "schema_migrations",
 	)
 	requireContainsAll(t,
 		queryStrings(t, db, `SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'`),
@@ -76,22 +76,23 @@ func TestOpenAppliesMigrations(t *testing.T) {
 		"idx_tasks_owner_status_created",
 		"idx_tasks_status_created",
 		"idx_task_events_task",
+		"idx_idempotency_created",
 	)
 
 	var count int
 	if err := db.SQLDB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("查询迁移记录失败：%v", err)
 	}
-	if count != 1 {
-		t.Fatalf("迁移记录数量错误：got=%d, want=1", count)
+	if count != 2 {
+		t.Fatalf("迁移记录数量错误：got=%d, want=2", count)
 	}
 
 	var version int
-	if err := db.SQLDB().QueryRow(`SELECT version FROM schema_migrations`).Scan(&version); err != nil {
+	if err := db.SQLDB().QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("查询迁移版本失败：%v", err)
 	}
-	if version != 1 {
-		t.Fatalf("迁移版本错误：got=%d, want=1", version)
+	if version != 2 {
+		t.Fatalf("迁移版本错误：got=%d, want=2", version)
 	}
 }
 
@@ -118,8 +119,8 @@ func TestOpenIsIdempotent(t *testing.T) {
 	if err := db2.SQLDB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("查询迁移记录失败：%v", err)
 	}
-	if count != 1 {
-		t.Fatalf("重复迁移产生了多余记录：got=%d, want=1", count)
+	if count != 2 {
+		t.Fatalf("重复迁移产生了多余记录：got=%d, want=2", count)
 	}
 }
 

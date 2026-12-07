@@ -42,6 +42,9 @@ func RegisterAuthRoutes(rg *gin.RouterGroup, deps *Deps) {
 	auth.POST("/logout", csrf, handler.logout)
 	auth.GET("/me", requireAuth, handler.me)
 	auth.PATCH("/me", csrf, requireAuth, handler.updateMe)
+
+	// 管理员只读用户目录：用于查看所有人的邮箱；普通用户 403。
+	rg.GET("/users", requireAuth, middleware.RequireAdmin(), handler.listUsers)
 }
 
 type authHandler struct {
@@ -102,6 +105,41 @@ func authUserDTO(user *domain.User) authUserResponse {
 		Email:       user.Email,
 		EmailNotify: user.EmailNotify,
 	}
+}
+
+type adminUserResponse struct {
+	ID          string      `json:"id"`
+	Username    string      `json:"username"`
+	Role        domain.Role `json:"role"`
+	Email       *string     `json:"email"`
+	EmailNotify bool        `json:"email_notify"`
+	CreatedAt   string      `json:"created_at"`
+}
+
+type adminUsersResponse struct {
+	Users []adminUserResponse `json:"users"`
+}
+
+// listUsers 返回全部用户，仅管理员可访问；不包含 password_hash。
+func (h *authHandler) listUsers(c *gin.Context) {
+	users, err := h.svc.ListUsers(c.Request.Context())
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+
+	resp := adminUsersResponse{Users: make([]adminUserResponse, 0, len(users))}
+	for _, user := range users {
+		resp.Users = append(resp.Users, adminUserResponse{
+			ID:          user.ID,
+			Username:    user.Username,
+			Role:        user.Role,
+			Email:       user.Email,
+			EmailNotify: user.EmailNotify,
+			CreatedAt:   formatAPITime(user.CreatedAt),
+		})
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 func (h *authHandler) register(c *gin.Context) {

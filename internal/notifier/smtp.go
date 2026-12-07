@@ -2,6 +2,7 @@ package notifier
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net"
@@ -49,13 +50,23 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 		return nil
 	}
 
+	mode := m.effectiveTLS()
 	addr := net.JoinHostPort(rawHost, strconv.Itoa(m.cfg.Port))
-	conn, err := net.DialTimeout("tcp", addr, emailTimeout)
+	tlsConfig := &tls.Config{ServerName: rawHost, MinVersion: tls.VersionTLS12}
+	dialer := &net.Dialer{Timeout: emailTimeout}
+
+	var conn net.Conn
+	var err error
+	if mode == "implicit" {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		return fmt.Errorf("连接 SMTP 失败：%w", err)
 	}
 
-	// DialTimeout 只覆盖建连；认证与发送同样需要上限，否则可能无限挂起。
+	// 建连超时之外，认证与发送同样需要上限，否则可能无限挂起。
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
@@ -69,8 +80,24 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 	}
 	defer func() { _ = client.Close() }()
 
+	if mode == "starttls" {
+		if ok, _ := client.Extension("STARTTLS"); !ok {
+			return fmt.Errorf("SMTP 服务器不支持 STARTTLS")
+		}
+		if err := client.StartTLS(tlsConfig); err != nil {
+			return fmt.Errorf("SMTP STARTTLS 失败：%w", err)
+		}
+	}
+
 	if m.cfg.Username != "" {
-		auth := smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, rawHost)
+		// 隐式 TLS 下 smtp.Client 没有公开字段标记 TLS，标准 PlainAuth 会
+		// 误判为明文；这里使用仅用于“已确认 TLS 连接”的 PLAIN 实现。
+		var auth smtp.Auth
+		if mode == "implicit" {
+			auth = &implicitPlainAuth{username: m.cfg.Username, password: m.cfg.Password, host: rawHost}
+		} else {
+			auth = smtp.PlainAuth("", m.cfg.Username, m.cfg.Password, rawHost)
+		}
 		if err := client.Auth(auth); err != nil {
 			return fmt.Errorf("SMTP 认证失败：%w", err)
 		}
@@ -97,6 +124,43 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 		return fmt.Errorf("SMTP QUIT 失败：%w", err)
 	}
 	return nil
+}
+
+// effectiveTLS 把配置归一为 implicit/starttls/none。
+// auto 时：465 视为隐式 TLS，其他端口要求 STARTTLS；空值等同 auto。
+func (m *SMTPMailer) effectiveTLS() string {
+	mode := strings.ToLower(strings.TrimSpace(m.cfg.TLS))
+	switch mode {
+	case "starttls", "implicit", "none":
+		return mode
+	}
+	if m.cfg.Port == 465 {
+		return "implicit"
+	}
+	return "starttls"
+}
+
+// implicitPlainAuth 是用于“已确认 TLS 连接”的 PLAIN 认证。
+// 标准 smtp.PlainAuth 依赖 Client 内部的 TLS 标记；隐式 TLS 下该标记不会置位，
+// 会误报 unencrypted connection。只在 mode == implicit 时使用。
+type implicitPlainAuth struct {
+	username string
+	password string
+	host     string
+}
+
+func (a *implicitPlainAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	if server.Name != a.host {
+		return "", nil, fmt.Errorf("SMTP 主机名不匹配：%q != %q", server.Name, a.host)
+	}
+	return "PLAIN", []byte("\x00" + a.username + "\x00" + a.password), nil
+}
+
+func (a *implicitPlainAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if more {
+		return nil, fmt.Errorf("SMTP 服务器返回了意外的认证挑战")
+	}
+	return nil, nil
 }
 
 func buildMessage(from, to, subject, body string) []byte {

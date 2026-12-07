@@ -13,10 +13,11 @@ import (
 )
 
 // Store 是调度器依赖的窄接口（TASKS §2.4）：
-// 只读排队任务与节点空闲量，写入统一走 ApplyTransition 的 CAS 原语。
+// 只读排队任务、节点空闲量与总容量，写入统一走 ApplyTransition 的 CAS 原语。
 type Store interface {
 	ListQueued(ctx context.Context) ([]domain.Task, error)
 	FreeGPUsByNode(ctx context.Context) (map[string]int, error)
+	NodeTotalGPUs(ctx context.Context) (map[string]int, error)
 	ApplyTransition(ctx context.Context, tr domain.Transition) (bool, error)
 }
 
@@ -34,8 +35,13 @@ func New(store Store, clk clock.Clock) *Scheduler {
 }
 
 // RunOnce 执行一轮调度，返回本轮成功分配的任务数。
-// 规则（DESIGN §5.1）：按 (created_at, id) 升序处理；队头放不下立即结束本轮；
-// 候选节点为 free_gpus >= gpu_count；Best-Fit 选空闲量最小者，并列按节点名升序。
+// 规则（DESIGN §5.1）：
+//   - 按 (created_at, id) 升序尝试；
+//   - 队头放不下时不再结束本轮，而是把它记为“受保护队头”，
+//     后续任务只能使用总容量小于队头需求的节点（这些节点永远放不下队头，
+//     借给后队不会延迟队头）；
+//   - 队头可放时仍先于后队分配；候选节点为 free_gpus >= gpu_count；
+//   - Best-Fit 选空闲量最小者，并列按节点名升序。
 func (s *Scheduler) RunOnce(ctx context.Context) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -53,6 +59,11 @@ func (s *Scheduler) RunOnce(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("查询节点空闲 GPU 失败：%w", err)
 	}
 
+	totals, err := s.store.NodeTotalGPUs(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("查询节点总容量失败：%w", err)
+	}
+
 	// store 已按 (created_at, id) 排序；这里再排一次，
 	// 保证严格 FIFO 不依赖 store 的实现细节。
 	sort.SliceStable(queued, func(i, j int) bool {
@@ -64,11 +75,25 @@ func (s *Scheduler) RunOnce(ctx context.Context) (int, error) {
 
 	now := s.clk.Now()
 	scheduled := 0
+	var protected *domain.Task
 	for _, task := range queued {
-		node, ok := bestFit(free, task.GPUCount)
+		var (
+			node string
+			ok   bool
+		)
+		if protected == nil {
+			node, ok = bestFit(free, task.GPUCount)
+		} else {
+			// 队头预留：后队只能用总容量小于队头需求的节点，
+			// 这些节点永远放不下队头，因此不会延迟它。
+			node, ok = bestFitBelowTotal(free, totals, task.GPUCount, protected.GPUCount)
+		}
 		if !ok {
-			// 严格 FIFO：队头放不下就结束本轮，不允许后队插队（DESIGN §5.3）。
-			break
+			if protected == nil {
+				head := task
+				protected = &head
+			}
+			continue
 		}
 
 		nodeName := node
@@ -106,9 +131,18 @@ func (s *Scheduler) RunOnce(ctx context.Context) (int, error) {
 
 // bestFit 返回 free_gpus 最小且放得下的节点；并列按节点名升序，保证确定性。
 func bestFit(free map[string]int, need int) (string, bool) {
+	return bestFitBelowTotal(free, nil, need, 0)
+}
+
+// bestFitBelowTotal 只在总容量严格小于 maxTotal 的节点上做 Best-Fit。
+// maxTotal <= 0 表示不限制（即普通 Best-Fit）。
+func bestFitBelowTotal(free, totals map[string]int, need, maxTotal int) (string, bool) {
 	best := ""
 	bestFree := 0
 	for name, f := range free {
+		if maxTotal > 0 && totals[name] >= maxTotal {
+			continue
+		}
 		if f < need {
 			continue
 		}

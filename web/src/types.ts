@@ -8,3 +8,8 @@ export interface AuthUser {
   email: string | null
   email_notify: boolean
 }
+
+/** 管理员只读用户目录 GET /api/users 的元素。 */
+export interface AdminUser extends AuthUser {
+  created_at: string
+}

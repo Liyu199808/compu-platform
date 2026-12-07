@@ -57,6 +57,15 @@ func (f *fakeStore) FreeGPUsByNode(context.Context) (map[string]int, error) {
 	return free, nil
 }
 
+func (f *fakeStore) NodeTotalGPUs(context.Context) (map[string]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	totals := make(map[string]int, len(f.nodes))
+	maps.Copy(totals, f.nodes)
+	return totals, nil
+}
+
 func (f *fakeStore) ApplyTransition(_ context.Context, tr domain.Transition) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,6 +121,16 @@ func queuedTask(id string, gpus int, createdAt time.Time) domain.Task {
 		GPUCount:  gpus,
 		Status:    domain.TaskQueued,
 		CreatedAt: createdAt,
+	}
+}
+
+func runningTask(id, node string, gpus int) domain.Task {
+	return domain.Task{
+		ID:        id,
+		GPUCount:  gpus,
+		Status:    domain.TaskRunning,
+		NodeName:  &node,
+		CreatedAt: baseTime,
 	}
 }
 
@@ -238,9 +257,9 @@ func TestBestFitTieBreaksByName(t *testing.T) {
 	}
 }
 
-// TestHeadOfLineBlocking 验证严格 FIFO：队头放不下时，
-// 后面本可以放下的任务也不得调度。
-func TestHeadOfLineBlocking(t *testing.T) {
+// TestHeadReservationAllowsBackfillOnNonReservedNode 验证队头预留：
+// 队头 4 卡放不下时，后队 1 卡可以使用总容量 < 4 的节点，不会延迟队头。
+func TestHeadReservationAllowsBackfillOnNonReservedNode(t *testing.T) {
 	fs := newFakeStore(
 		map[string]int{"node-a": 2, "node-b": 2},
 		queuedTask("head", 4, baseTime),
@@ -252,16 +271,77 @@ func TestHeadOfLineBlocking(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunOnce 返回错误：%v", err)
 	}
-	if got != 0 {
-		t.Fatalf("本轮调度数量 = %d，期望 0（队头阻塞）", got)
+	if got != 1 {
+		t.Fatalf("本轮调度数量 = %d，期望 1（后队回填）", got)
 	}
-	if len(fs.applied()) != 0 {
-		t.Fatalf("队头阻塞时不应产生状态转移，实际有 %d 条", len(fs.applied()))
+	head, _ := fs.taskByID("head")
+	if head.Status != domain.TaskQueued {
+		t.Fatalf("队头状态 = %s，期望继续 QUEUED", head.Status)
 	}
-	for _, id := range []string{"head", "next"} {
+	next, _ := fs.taskByID("next")
+	if next.Status != domain.TaskRunning {
+		t.Fatalf("后队状态 = %s，期望 RUNNING", next.Status)
+	}
+	if next.NodeName == nil || *next.NodeName != "node-a" {
+		t.Fatalf("后队期望 RUNNING@node-a（Best-Fit 并列按节点名），实际 %v", next.NodeName)
+	}
+	transitions := fs.applied()
+	if len(transitions) != 1 || transitions[0].TaskID != "next" {
+		t.Fatalf("期望只调度 next，实际 transitions=%+v", transitions)
+	}
+}
+
+// TestHeadReservationKeepsCapableNodeFree 验证真正的队头预留：
+// node-a（总 4）被占满，队头需要 4 卡；后队 1 卡只能使用 node-b（总 2），
+// 不能占用 node-a 的预留容量。
+func TestHeadReservationKeepsCapableNodeFree(t *testing.T) {
+	fs := newFakeStore(
+		map[string]int{"node-a": 4, "node-b": 2},
+		runningTask("filler", "node-a", 4),
+		queuedTask("head", 4, baseTime.Add(time.Second)),
+		queuedTask("small", 1, baseTime.Add(2*time.Second)),
+	)
+	s := New(fs, clock.NewFakeClock(baseTime))
+
+	got, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 返回错误：%v", err)
+	}
+	if got != 1 {
+		t.Fatalf("本轮调度数量 = %d，期望 1", got)
+	}
+	head, _ := fs.taskByID("head")
+	if head.Status != domain.TaskQueued {
+		t.Fatalf("队头状态 = %s，期望 QUEUED", head.Status)
+	}
+	small, _ := fs.taskByID("small")
+	if small.Status != domain.TaskRunning || small.NodeName == nil || *small.NodeName != "node-b" {
+		t.Fatalf("small 期望 RUNNING@node-b，实际 status=%s node=%v", small.Status, small.NodeName)
+	}
+}
+
+// TestHeadReservationRejectsTaskTooLargeForNonReservedNode 验证后队不能使用
+// 总容量不足的节点：队头 4 卡、node-b 只有 2 卡时，3 卡后队仍需等待。
+func TestHeadReservationRejectsTaskTooLargeForNonReservedNode(t *testing.T) {
+	fs := newFakeStore(
+		map[string]int{"node-a": 4, "node-b": 2},
+		runningTask("filler", "node-a", 4),
+		queuedTask("head", 4, baseTime.Add(time.Second)),
+		queuedTask("big", 3, baseTime.Add(2*time.Second)),
+	)
+	s := New(fs, clock.NewFakeClock(baseTime))
+
+	got, err := s.RunOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunOnce 返回错误：%v", err)
+	}
+	if got != 0 || len(fs.applied()) != 0 {
+		t.Fatalf("期望不调度，实际 scheduled=%d transitions=%d", got, len(fs.applied()))
+	}
+	for _, id := range []string{"head", "big"} {
 		task, _ := fs.taskByID(id)
 		if task.Status != domain.TaskQueued {
-			t.Fatalf("任务 %s 状态 = %s，期望继续 QUEUED", id, task.Status)
+			t.Fatalf("任务 %s 状态 = %s，期望 QUEUED", id, task.Status)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -119,6 +120,9 @@ type clusterResponse struct {
 	Running   int `json:"running"`
 }
 
+// idempotencyKeyPattern 限制客户端提交的幂等键：1–64 位 URL 安全字符。
+var idempotencyKeyPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,64}$`)
+
 // create 处理 POST /api/tasks。
 func (h *taskHandler) create(c *gin.Context) {
 	user, ok := currentUserOrWrite(c)
@@ -132,13 +136,24 @@ func (h *taskHandler) create(c *gin.Context) {
 		return
 	}
 
-	view, err := h.svc.Submit(c.Request.Context(), user, service.SubmitInput{
+	key := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	if key != "" && !idempotencyKeyPattern.MatchString(key) {
+		middleware.WriteError(c, domain.ErrInvalidIdempotencyKey)
+		return
+	}
+
+	view, replayed, err := h.svc.SubmitWithIdempotency(c.Request.Context(), user, service.SubmitInput{
 		Name:        req.Name,
 		GPUCount:    req.GPUCount,
 		DurationSec: req.DurationSec,
-	})
+	}, key)
 	if err != nil {
 		middleware.WriteError(c, err)
+		return
+	}
+	if replayed {
+		c.Header("Idempotent-Replay", "true")
+		c.JSON(http.StatusOK, toTaskResponse(view, false))
 		return
 	}
 	c.JSON(http.StatusCreated, toTaskResponse(view, false))

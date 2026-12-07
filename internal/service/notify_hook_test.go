@@ -22,18 +22,26 @@ import (
 type recordingNotifier struct {
 	mu    sync.Mutex
 	calls []domain.Task
+	users []domain.User
 }
 
-func (r *recordingNotifier) TaskCompleted(_ context.Context, task domain.Task, _ domain.User) {
+func (r *recordingNotifier) TaskCompleted(_ context.Context, task domain.Task, user domain.User) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, task)
+	r.users = append(r.users, user)
 }
 
 func (r *recordingNotifier) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.calls)
+}
+
+func (r *recordingNotifier) recordedUsers() []domain.User {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]domain.User(nil), r.users...)
 }
 
 // failingUserReader 让 UserByID 失败，用于验证“查用户失败仍要发站内事件”。
@@ -286,5 +294,30 @@ func TestNotifyHookPublishesCompletedEventWithoutNotifier(t *testing.T) {
 	}
 	if !sawCompleted {
 		t.Fatal("未配置通知器时也应发布 COMPLETED 的 task.updated")
+	}
+}
+
+// TestNotifyHookEmailsOnlyTaskOwner 验证完成通知只使用任务 owner：
+// 管理员完成他人任务时，通知器收到的是 owner，而不是管理员。
+func TestNotifyHookEmailsOnlyTaskOwner(t *testing.T) {
+	recorder := &recordingNotifier{}
+	env := newNotifyEnv(t, notifyEnvOptions{notifier: recorder})
+
+	owner := env.newUser("owner")
+	view := env.submit(owner, "owner-task", 1)
+
+	// actor 必须存在于 users 表（task_events.actor_id 有外键）；这里复用真实用户并提升角色。
+	admin := env.newUser("admin")
+	admin.Role = domain.RoleAdmin
+	if _, err := env.svc.Complete(env.ctx, admin, view.Task.ID); err != nil {
+		t.Fatalf("管理员完成任务失败：%v", err)
+	}
+
+	if got := recorder.count(); got != 1 {
+		t.Fatalf("通知次数 = %d，期望 1", got)
+	}
+	users := recorder.recordedUsers()
+	if len(users) != 1 || users[0].ID != owner.ID || users[0].Username != owner.Username {
+		t.Fatalf("通知应只发给任务 owner，实际 %+v", users)
 	}
 }
