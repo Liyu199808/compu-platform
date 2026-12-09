@@ -232,6 +232,32 @@ curl -sS -o - -w '\nstatus=%{http_code}\n' \
 
 启动时与每小时会删除 `expires_at < now` 的会话；日志出现“已清理过期会话”即表示生效。登录态校验行为不变。
 
+## 12. 可观测性
+
+### 12A. request id
+
+```bash
+curl -sS -D - -o /dev/null -H 'X-Request-ID: trace-abc123' $BASE/api/healthz | grep -i x-request-id
+curl -sS -H 'X-Request-ID: trace-abc123' $BASE/api/auth/me
+```
+
+预期：响应头回显 `trace-abc123`；401 错误体包含 `"request_id":"trace-abc123"`。
+
+### 12B. 结构化日志
+
+- 默认 `LOG_FORMAT=json`，启动日志与访问日志均为 JSON 行。
+- 访问日志应能按 `request_id` 串起同一次请求；4xx/5xx 带 `error_code`。
+- 设 `LOG_FORMAT=text` 后重启，日志变为可读文本。
+
+### 12C. Prometheus
+
+```bash
+# .env: METRICS_ADDR=127.0.0.1:9090（容器内用 :9090）
+curl -sS http://127.0.0.1:9090/metrics | grep -E '^cp_'
+```
+
+预期：出现 `cp_http_requests_total`、`cp_queue_depth`、`cp_running_tasks`、`cp_gpu_used` 等指标；`METRICS_ADDR` 为空时没有该监听。
+
 ## 附录：curl 辅助命令
 
 `cookies.txt` 是当前用户自己的 cookie jar；不要用它测试越权，越权需要两个不同的 jar。

@@ -545,6 +545,17 @@ SSE 事件：
 - SMTP 配置齐全才发送；未配置自动跳过；`SMTP_HOST=log` 时把邮件写入服务端日志（测试用）。
 - `SMTP_TLS` 支持 `auto|starttls|implicit|none`；真实服务商通常 587 STARTTLS 或 465 隐式 TLS。
 - 异步发送，超时 5s；失败只记日志，**不影响 API 响应**。
+
+### 8.5 可观测性
+
+- **request id**：每个响应带 `X-Request-ID`；客户端传入的合法值（8–64 位 URL 安全字符）会复用，否则服务端生成。错误体附带 `request_id`。
+- **结构化日志**：默认 JSON，`LOG_FORMAT=text` 可切。访问日志字段：`request_id/method/route/path/status/latency_ms/bytes/user_id/client_ip/error_code`；`route` 使用路由模板，避免高基数。
+- **Prometheus**：`METRICS_ADDR` 为空时关闭；开启后独立端口提供 `/metrics`，不复用主 API 鉴权。
+  - HTTP：`cp_http_requests_total`、`cp_http_request_duration_seconds`、`cp_http_in_flight`
+  - 任务：`cp_tasks_submitted_total`、`cp_tasks_completed_total`、`cp_tasks_canceled_total`、`cp_tasks_failed_total`
+  - 资源：`cp_queue_depth`、`cp_running_tasks`、`cp_gpu_used`、`cp_gpu_total`（抓取时读库）
+  - 调度/通知：`cp_scheduler_duration_seconds`、`cp_email_enqueued_total`、`cp_email_sent_total{result}`、`cp_email_dropped_total`、`cp_sse_connections`
+- 指标不包含 task id、user id 等高基数 label；SSE 只计请求数，不计入延迟直方图。
 - **最多一次**（不重试），文档写明；幂等依赖 CAS，重复完成不会发第二封。
 
 ---

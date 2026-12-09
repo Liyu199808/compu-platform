@@ -1,7 +1,9 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +17,30 @@ import (
 // T0 只暴露 /api/healthz；认证、任务、事件路由由后续任务填充。
 func NewRouter(deps *Deps) *gin.Engine {
 	r := gin.New()
-	r.Use(gin.Logger(), gin.Recovery())
+	logger := slog.Default()
 
-	// 安全头对 API 与静态资源统一生效；HSTS 只按“已声明 HTTPS”配置下发。
-	hsts := deps != nil && deps.Config != nil && deps.Config.CookieSecure
-	r.Use(middleware.SecurityHeaders(hsts))
+	var (
+		trusted  []netip.Prefix
+		hsts     bool
+		observer middleware.HTTPObserver
+	)
+	if deps != nil {
+		if deps.Config != nil {
+			trusted = deps.Config.TrustedProxies
+			hsts = deps.Config.CookieSecure
+		}
+		if deps.Metrics != nil {
+			observer = deps.Metrics
+		}
+	}
+
+	// RequestID 必须最外层；AccessLog 包住 Recovery，panic 被恢复后仍能记录 500。
+	r.Use(
+		middleware.RequestID(),
+		middleware.AccessLog(logger, trusted, observer),
+		middleware.Recovery(logger),
+		middleware.SecurityHeaders(hsts),
+	)
 
 	apiGroup := r.Group("/api")
 	// 请求体上限只约束 API；超出时由 middleware.BindJSON 返回 413。
@@ -90,10 +111,12 @@ func isAPIPath(path string) bool {
 
 // notFoundJSON 返回统一形状的 404；未知路由不属于 DESIGN §7.4 的契约错误码。
 func notFoundJSON(c *gin.Context) {
-	c.JSON(http.StatusNotFound, gin.H{
-		"error": gin.H{
-			"code":    "NOT_FOUND",
-			"message": "接口不存在",
-		},
-	})
+	body := gin.H{
+		"code":    "NOT_FOUND",
+		"message": "接口不存在",
+	}
+	if id := middleware.RequestIDFrom(c); id != "" {
+		body["request_id"] = id
+	}
+	c.JSON(http.StatusNotFound, gin.H{"error": body})
 }

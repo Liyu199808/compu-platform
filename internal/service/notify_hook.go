@@ -2,7 +2,8 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/Liyu199808/compu-platform/internal/domain"
@@ -101,7 +102,7 @@ func (s *notifyingStore) ApplyTransition(ctx context.Context, tr domain.Transiti
 func (h *NotifyHook) safe(fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("通知钩子 panic：%v", r)
+			slog.Error("通知钩子 panic", "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	fn()
@@ -126,7 +127,7 @@ func (h *NotifyHook) onTransition(ctx context.Context, tr domain.Transition) {
 
 	withOwner, err := h.reader.GetTask(ctx, tr.TaskID)
 	if err != nil {
-		log.Printf("读取任务失败，跳过 task.updated：task=%s err=%v", tr.TaskID, err)
+		slog.Error("读取任务失败，跳过 task.updated", "task_id", tr.TaskID, "error", err)
 	} else {
 		task := withOwner.Task
 		// 状态以本次 CAS 的目标为准，避免提交后又发生一次转移导致事件状态错位。
@@ -157,7 +158,7 @@ func (h *NotifyHook) notifyTask(ctx context.Context, task domain.Task) {
 			h.notifier.TaskCompleted(ctx, task, user)
 			return
 		}
-		log.Printf("读取任务所有者失败，回退为站内事件：task=%s err=%v", task.ID, err)
+		slog.Error("读取任务所有者失败，回退为站内事件", "task_id", task.ID, "error", err)
 	}
 
 	h.publishTask(task)
@@ -176,7 +177,7 @@ func (h *NotifyHook) publishCluster(ctx context.Context) {
 	}
 	stats, err := h.reader.ClusterStats(ctx)
 	if err != nil {
-		log.Printf("读取集群汇总失败，跳过 cluster.updated：%v", err)
+		slog.Error("读取集群汇总失败，跳过 cluster.updated", "error", err)
 		return
 	}
 	h.hub.Publish(eventhub.NewClusterUpdatedEvent(eventhub.ClusterUpdatedPayload{

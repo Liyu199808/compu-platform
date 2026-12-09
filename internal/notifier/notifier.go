@@ -7,12 +7,13 @@ package notifier
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/Liyu199808/compu-platform/internal/domain"
 	"github.com/Liyu199808/compu-platform/internal/eventhub"
+	"github.com/Liyu199808/compu-platform/internal/metrics"
 )
 
 // emailTimeout 是单封邮件的发送上限（DESIGN §8.4）。
@@ -30,17 +31,32 @@ type EmailSender interface {
 
 // CompositeNotifier 先发站内事件，再异步发邮件。
 type CompositeNotifier struct {
-	hub    eventhub.Publisher
-	email  EmailSender
-	logger *log.Logger
+	hub     eventhub.Publisher
+	email   EmailSender
+	logger  *slog.Logger
+	metrics *metrics.Metrics
+}
+
+// CompositeOption 用于可选依赖注入。
+type CompositeOption func(*CompositeNotifier)
+
+// WithNotifierMetrics 注入指标采集；nil 时为空操作。
+func WithNotifierMetrics(m *metrics.Metrics) CompositeOption {
+	return func(n *CompositeNotifier) {
+		n.metrics = m
+	}
 }
 
 // NewCompositeNotifier 构造组合通知器；hub / email 可为 nil。
-func NewCompositeNotifier(hub eventhub.Publisher, email EmailSender, logger *log.Logger) *CompositeNotifier {
+func NewCompositeNotifier(hub eventhub.Publisher, email EmailSender, logger *slog.Logger, opts ...CompositeOption) *CompositeNotifier {
 	if logger == nil {
-		logger = log.Default()
+		logger = slog.Default()
 	}
-	return &CompositeNotifier{hub: hub, email: email, logger: logger}
+	n := &CompositeNotifier{hub: hub, email: email, logger: logger}
+	for _, opt := range opts {
+		opt(n)
+	}
+	return n
 }
 
 // TaskCompleted 发布 task.updated，并在用户开启邮件通知时异步发送一封邮件。
@@ -58,13 +74,17 @@ func (n *CompositeNotifier) TaskCompleted(_ context.Context, task domain.Task, u
 	}
 
 	subject, body := CompletionMessage(task)
+	n.metrics.EmailEnqueued()
 	go func() {
 		// 邮件发送不能复用请求 context：HTTP handler 返回后它必然已被取消。
 		ctx, cancel := context.WithTimeout(context.Background(), emailTimeout)
 		defer cancel()
 		if err := n.email.Send(ctx, to, subject, body); err != nil {
-			n.logger.Printf("发送完成通知邮件失败：to=%s task=%s err=%v", to, task.ID, err)
+			n.metrics.EmailSent("failure")
+			n.logger.Error("发送完成通知邮件失败", "to", to, "task_id", task.ID, "error", err)
+			return
 		}
+		n.metrics.EmailSent("success")
 	}()
 }
 

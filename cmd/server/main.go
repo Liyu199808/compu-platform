@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +18,8 @@ import (
 	"github.com/Liyu199808/compu-platform/internal/config"
 	"github.com/Liyu199808/compu-platform/internal/eventhub"
 	"github.com/Liyu199808/compu-platform/internal/executor"
+	"github.com/Liyu199808/compu-platform/internal/logging"
+	"github.com/Liyu199808/compu-platform/internal/metrics"
 	"github.com/Liyu199808/compu-platform/internal/notifier"
 	"github.com/Liyu199808/compu-platform/internal/scheduler"
 	"github.com/Liyu199808/compu-platform/internal/service"
@@ -25,7 +28,8 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		log.Fatalf("启动失败：%v", err)
+		slog.Error("启动失败", "error", err)
+		os.Exit(1)
 	}
 }
 
@@ -35,13 +39,16 @@ func run() error {
 		return fmt.Errorf("加载配置失败：%w", err)
 	}
 
+	logger := logging.New(cfg.LogFormat)
+	slog.SetDefault(logger)
+
 	db, err := store.Open(cfg.DBPath)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		if err := db.Close(); err != nil {
-			log.Printf("关闭数据库失败：%v", err)
+			slog.Error("关闭数据库失败", "error", err)
 		}
 	}()
 
@@ -66,12 +73,26 @@ func run() error {
 		<-cleanerDone
 	}()
 
+	m := metrics.New()
+	m.RegisterClusterCollector(func(ctx context.Context) (metrics.ClusterStats, error) {
+		stats, err := db.ClusterStats(ctx)
+		if err != nil {
+			return metrics.ClusterStats{}, err
+		}
+		return metrics.ClusterStats{
+			Queued:    stats.Queued,
+			Running:   stats.Running,
+			UsedGPUs:  stats.UsedGPUs,
+			TotalGPUs: stats.TotalGPUs,
+		}, nil
+	})
+
 	hub := eventhub.NewHub()
 	mailer := notifier.NewSMTPMailer(cfg.SMTP, log.Default())
-	completionNotifier := notifier.NewCompositeNotifier(hub, mailer, log.Default())
+	completionNotifier := notifier.NewCompositeNotifier(hub, mailer, logger, notifier.WithNotifierMetrics(m))
 
 	// 运行时与 SSE 共享同一个 hub：任务创建、调度、完成的事件都会进入同一条总线。
-	runtime, err := newTaskRuntimeWithNotifier(db, clk, hub, completionNotifier)
+	runtime, err := newTaskRuntimeWithNotifier(db, clk, hub, completionNotifier, m)
 	if err != nil {
 		return err
 	}
@@ -84,7 +105,24 @@ func run() error {
 		TaskService: runtime.taskSvc,
 		Events:      hub,
 		Notifier:    completionNotifier,
+		Metrics:     m,
 	})
+
+	var metricsSrv *http.Server
+	if cfg.MetricsAddr != "" {
+		metricsSrv, err = metrics.StartServer(cfg.MetricsAddr, m.Registry(), logger)
+		if err != nil {
+			return fmt.Errorf("启动指标服务失败：%w", err)
+		}
+		slog.Info("指标服务已启动", "addr", cfg.MetricsAddr)
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
+				slog.Error("关闭指标服务失败", "error", err)
+			}
+		}()
+	}
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
@@ -103,7 +141,7 @@ func run() error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("CompuPlatform 已启动，监听 http://localhost:%d（数据库：%s）", cfg.Port, cfg.DBPath)
+		slog.Info("CompuPlatform 已启动", "url", fmt.Sprintf("http://localhost:%d", cfg.Port), "db", cfg.DBPath)
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -114,7 +152,7 @@ func run() error {
 		}
 		return fmt.Errorf("HTTP 服务异常退出：%w", err)
 	case <-shutdownCtx.Done():
-		log.Printf("收到退出信号，开始优雅关闭")
+		slog.Info("收到退出信号，开始优雅关闭")
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
@@ -133,7 +171,7 @@ type taskRuntime struct {
 
 // newTaskRuntime 只构造运行时、不注入通知依赖，便于既有测试与独立启动。
 func newTaskRuntime(db *store.DB, clk clock.Clock) (*taskRuntime, error) {
-	return newTaskRuntimeWithNotifier(db, clk, nil, nil)
+	return newTaskRuntimeWithNotifier(db, clk, nil, nil, nil)
 }
 
 // newTaskRuntimeWithNotifier 完成 DESIGN §6.4 的启动恢复：
@@ -143,7 +181,7 @@ func newTaskRuntime(db *store.DB, clk clock.Clock) (*taskRuntime, error) {
 //
 // 构造 scheduler/service 之前先给 Store 包上通知钩子：HTTP 的 Complete 与
 // executor 的 CompleteSystem 都会经过同一个装饰后实例，因此自动完成也会发通知。
-func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub, n notifier.Notifier) (*taskRuntime, error) {
+func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub, n notifier.Notifier, m *metrics.Metrics) (*taskRuntime, error) {
 	var taskStore service.NotificationStore = db
 	if hub != nil || n != nil {
 		hook := service.NewNotifyHook(db, hub, n)
@@ -151,7 +189,7 @@ func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub
 	}
 
 	sched := scheduler.New(taskStore, clk)
-	svc := service.NewTaskService(taskStore, sched, clk)
+	svc := service.NewTaskService(taskStore, sched, clk, service.WithTaskMetrics(m))
 
 	startupCtx, cancelStartup := context.WithTimeout(context.Background(), 10*time.Second)
 	scheduled, err := sched.RunOnce(startupCtx)
@@ -159,7 +197,7 @@ func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub
 	if err != nil {
 		return nil, fmt.Errorf("启动调度失败：%w", err)
 	}
-	log.Printf("启动调度完成：本轮调度 %d 个任务", scheduled)
+	slog.Info("启动调度完成", "scheduled", scheduled)
 
 	execCtx, stopExecutor := context.WithCancel(context.Background())
 	execDone := make(chan struct{})

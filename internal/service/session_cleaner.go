@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/Liyu199808/compu-platform/internal/clock"
@@ -84,11 +84,11 @@ func (c *SessionCleaner) cleanupAndLog(ctx context.Context) {
 	deleted, err := c.CleanupOnce(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			log.Printf("清理过期会话失败：%v", err)
+			slog.Error("清理过期会话失败", "error", err)
 		}
 		return
 	}
 	if deleted > 0 {
-		log.Printf("已清理过期会话：%d 条", deleted)
+		slog.Info("已清理过期会话", "deleted", deleted)
 	}
 }
