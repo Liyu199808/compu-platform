@@ -1,6 +1,6 @@
 # CompuPlatform · GPU 批任务调度平台
 
-浏览器里提交 GPU 任务，平台按**严格 FIFO + Best-Fit** 分配节点，实时展示排队、运行、完成状态；任务完成或取消后自动释放 GPU 并继续调度队列。
+浏览器里提交 GPU 任务，平台按**FIFO + 队头预留 + Best-Fit** 分配节点，实时展示排队、运行、完成状态；任务完成或取消后自动释放 GPU 并继续调度队列。
 
 一个 Docker 容器同时托管 JSON API、SSE 和 React 静态页，打开 `http://localhost:8080` 即可使用，不需要安装客户端。
 
@@ -98,7 +98,7 @@ curl -s http://localhost:8080/api/healthz
    | `train-4gpu` | 4 | `RUNNING`，`node-a` | 只有 node-a 放得下 4 卡 |
    | `eval-2gpu` | 2 | `RUNNING`，`node-b` | Best-Fit 选择刚好 2 卡空闲的 node-b |
    | `infer-2gpu` | 2 | `QUEUED` | 两个节点都已占满 |
-   | `smoke-1gpu` | 1 | `QUEUED` | 严格 FIFO：队头 `infer-2gpu` 放不下，后面的任务不插队 |
+   | `smoke-1gpu` | 1 | `QUEUED` | 队头 `infer-2gpu` 需要 2 卡；两个节点总容量都 >= 2，保留给队头，1 卡任务不插队 |
 
 3. 点击 `eval-2gpu` 的「完成」：它变为 `COMPLETED`，队列头的 `infer-2gpu` 自动变为 `RUNNING`（`node-b`），`smoke-1gpu` 仍在排队。
 4. 打开 `eval-2gpu` 详情抽屉，可以看到 `SUBMITTED → SCHEDULED → COMPLETED` 事件时间线。
@@ -117,13 +117,16 @@ curl -s http://localhost:8080/api/healthz
 
 - 任务提交：名称 + GPU 数，可选运行时长（1–86400 秒）。
 - 四种状态：`QUEUED`、`RUNNING`、`COMPLETED`、`CANCELED`；完成/取消幂等，非法转移返回 `409`。
-- 调度：严格 FIFO，不插队、不回填；Best-Fit 选择「放得下且空闲量最小」的节点；任务不跨节点拆分。
+- 调度：按 FIFO 顺序尝试；队头放不下时，后队只能使用总容量小于队头需求的节点（队头预留），避免“能跑的小任务被队头卡住”；Best-Fit 选择「放得下且空闲量最小」的节点；任务不跨节点拆分。
+- 提交幂等：客户端可为 `POST /api/tasks` 带 `Idempotency-Key`；同一次提交的重试只建一条任务，同名不同 key 仍可创建多条。
 - 执行模拟：不填时长 → 手动完成；填了时长 → 执行器到点自动完成，计时从 `started_at` 开始。
-- 多用户：`USER` / `ADMIN` 两级；普通用户只能看到和操作自己的任务，越权返回 `404`；管理员可查看全部任务、提交人和节点上的运行中任务名。
+- 多用户：`USER` / `ADMIN` 两级；普通用户只能看到和操作自己的任务，越权返回 `404`；管理员可查看全部任务、提交人、节点上的运行中任务名，并通过“管理”按钮只读查看所有用户邮箱。
+- 账户设置：普通用户可以在顶栏“账户”里设置自己的邮箱与邮件通知开关。
 - 实时更新：SSE 推送事件，前端重拉快照；断线或丢事件时由 10 秒轮询兜底。
-- 完成提醒：页面内 Toast + 提示音；页面不可见或窗口未聚焦时，可发送浏览器系统通知（需授权）；可选 SMTP 邮件。
+- 完成提醒：页面内 Toast + 提示音；页面不可见或窗口未聚焦时，可发送浏览器系统通知（需授权）；可选 SMTP 邮件，只发给任务创建者本人。
 - 任务详情：状态、时间、节点、GPU、失败原因与完整事件时间线。
-- 筛选与排序：按状态筛选，按提交时间排序。
+- 筛选与排序：状态标签页（默认“进行中”），按提交时间排序。
+- 节点展示：≤8 个节点时展示全部卡片；更多时主页面显示概览 + 重点节点，全部节点在弹窗中查看（搜索/排序/分页）。
 
 ## 技术栈
 
@@ -133,7 +136,7 @@ curl -s http://localhost:8080/api/healthz
 | 存储 | SQLite（`modernc.org/sqlite`，纯 Go）+ WAL | 无 CGO、无需额外服务；可持久化并演示重启恢复 |
 | 前端 | React 19 + TypeScript + Vite + 手写 CSS | 单页应用，不需要路由库、状态库或 UI 框架 |
 | 认证 | 服务端 Session + HttpOnly Cookie + bcrypt | 可服务端强制下线；数据库只存 token 哈希 |
-| 调度 | 严格 FIFO + Best-Fit | 行为可预测、无饥饿，和题目场景一致 |
+| 调度 | FIFO + 队头预留 + Best-Fit | 行为可预测；队头不被后队延迟，后队可利用永远放不下队头的节点 |
 | 并发 | 进程内互斥 + DB 事务 CAS | 单写者消除超额分配，CAS 防止重复完成/取消 |
 | 实时 | SSE + 快照重拉 + 10 秒轮询 | 事件只是加速器，快照才是真相 |
 | 交付 | Docker Compose 单容器 | 一个地址同时提供 API、SSE 与静态页 |
@@ -149,7 +152,7 @@ flowchart LR
     G --> MW["middleware<br/>session / 限流 / Origin + JSON"]
     MW --> API["api<br/>绑定、校验、错误映射"]
     API --> SVC["service<br/>状态机、权限、事务编排"]
-    SVC --> SCH["scheduler<br/>FIFO + Best-Fit"]
+    SVC --> SCH["scheduler<br/>FIFO + 队头预留 + Best-Fit"]
     SVC --> ST["store<br/>唯一 SQL 层"]
     SCH --> ST
     EX["executor<br/>1s tick"] --> SVC
@@ -167,7 +170,7 @@ flowchart LR
 | api | HTTP 编解码、参数形状校验、错误码映射；不含业务规则 | `internal/api/` |
 | service | 状态机、权限判断、事务编排；写成功后触发调度与通知 | `internal/service/` |
 | store | 唯一接触 SQL 的层；`ApplyTransition` 事务内 CAS | `internal/store/` |
-| scheduler | 严格 FIFO + Best-Fit；不感知 HTTP 与用户 | `internal/scheduler/` |
+| scheduler | FIFO + 队头预留 + Best-Fit；不感知 HTTP 与用户 | `internal/scheduler/` |
 | executor | 每秒扫描到期任务，调用完成路径 | `internal/executor/` |
 | eventhub / notifier | SSE 订阅过滤、完成通知与可选邮件 | `internal/eventhub/`、`internal/notifier/` |
 
@@ -188,13 +191,14 @@ flowchart LR
 | POST | `/api/auth/logout` | 删除会话并清 Cookie → 204 |
 | GET | `/api/auth/me` | 当前用户 `{id,username,role,email,email_notify}` |
 | PATCH | `/api/auth/me` | 更新 `email` / `email_notify` |
+| GET | `/api/users` | 管理员只读用户目录（含 `email` / `email_notify`）；普通用户 403 |
 
 ### 任务、节点与集群
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/healthz` | 公开；数据库 ping |
-| POST | `/api/tasks` | `{name,gpu_count,duration_sec?}` → 201，随后调度 |
+| POST | `/api/tasks` | `{name,gpu_count,duration_sec?}` → 201，随后调度；可选 `Idempotency-Key` 头，重放 200 |
 | GET | `/api/tasks` | 普通用户仅自己；管理员全部（含 `owner_username`）；支持 `?status=` |
 | GET | `/api/tasks/{id}` | 任务 + `events` 时间线；越权返回 404 |
 | POST | `/api/tasks/{id}/complete` | 完成 RUNNING 任务；终态幂等 |
@@ -211,7 +215,7 @@ flowchart LR
 { "error": { "code": "INVALID_GPU_COUNT", "message": "GPU 数量必须在 1 到 4 之间" } }
 ```
 
-常用错误码：`INVALID_JSON`、`INVALID_NAME`、`INVALID_GPU_COUNT`、`INVALID_DURATION`、`INVALID_INVITE_CODE`、`UNAUTHORIZED`、`INVALID_CREDENTIALS`、`INVALID_ORIGIN`、`TASK_NOT_FOUND`、`USERNAME_TAKEN`、`INVALID_TRANSITION`、`RATE_LIMITED`。
+常用错误码：`INVALID_JSON`、`INVALID_NAME`、`INVALID_GPU_COUNT`、`INVALID_DURATION`、`INVALID_INVITE_CODE`、`INVALID_IDEMPOTENCY_KEY`、`UNAUTHORIZED`、`INVALID_CREDENTIALS`、`INVALID_ORIGIN`、`FORBIDDEN`、`TASK_NOT_FOUND`、`USERNAME_TAKEN`、`INVALID_TRANSITION`、`IDEMPOTENCY_KEY_REUSED`、`RATE_LIMITED`。
 
 - Cookie：`cp_session`，`HttpOnly`、`SameSite=Lax`、`Path=/`，绝对有效期默认 7 天。
 - 写接口要求 `Content-Type: application/json`，并校验同源 `Origin`（跨源部署时配置 `PUBLIC_ORIGIN`）。
@@ -250,12 +254,13 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `bu
 | 以 Docker 交付为主 | 需要 Docker 24+ 与 Compose v2；本机运行可参考 `Makefile` 的 `make run` 与 `web/README.md`，部署细节见 `deploy/README.md` |
 | 单进程运行 | 调度互斥锁、SSE hub、限流器都在进程内；多副本方案只做了设计，未实现 |
 | 无每用户 GPU 配额 | 单个用户可以占满整个集群 |
-| FIFO 队头阻塞 | 队头任务放不下时，后面本可运行的小任务也不会插队；这是严格 FIFO 的取舍。同一秒内提交的任务时间戳相同，并列顺序按任务 ID 决定 |
-| 提交接口无幂等键 | 网络重试可能创建重复任务 |
+| 队头预留可能空转 | 队头放不下时，总容量 >= 队头需求的节点会保留给它，可能暂时空闲；同一秒内提交的任务时间戳相同，并列顺序按任务 ID 决定 |
+| 不带幂等键的旧客户端 | 网络重试仍可能创建重复任务；前端始终发送 `Idempotency-Key` |
 | 执行是模拟 | 手动完成或按 `duration_sec` 到点完成，不运行真实负载；真实时长由 K8s Job 状态驱动 |
 | 无真实 GPU / K8s 部署 | 集群与节点是配置模拟；K8s 方案见 [`docs/kubernetes.md`](docs/kubernetes.md) |
 | 无 Web Push | 页面关闭后不保证收到通知；只提供页面内 Toast、提示音、浏览器系统通知和可选邮件 |
-| 邮件 best-effort | 发送失败只记日志、不重试，不影响任务与 API 响应；没有前端邮件设置页，`email_notify` 需通过 `PATCH /api/auth/me` 修改 |
+| 邮件 best-effort | 发送失败只记日志、不重试，不影响任务与 API 响应；账户设置可改邮箱与开关；邮件只发给任务 owner |
+| 管理员面板只读 | 管理员可查看所有用户邮箱，但不能改邮箱/角色或重置密码 |
 | 无邮箱验证 / 找回密码 / OAuth | 注册即用，邮箱只用于通知 |
 | 限流为进程内 | 重启后重置；部署在反向代理后时，客户端 IP 可能都是代理地址 |
 | 前端无自动化测试 | 以手工验收清单替代 |
@@ -269,7 +274,7 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `bu
 │   ├── api/             # Gin 路由、DTO、错误映射
 │   ├── service/         # 认证、任务状态机、权限、通知钩子
 │   ├── store/           # SQLite、迁移、CAS 事务
-│   ├── scheduler/       # 严格 FIFO + Best-Fit
+│   ├── scheduler/       # FIFO + 队头预留 + Best-Fit
 │   ├── executor/        # 到期任务扫描
 │   ├── eventhub/        # SSE 事件总线与按 owner 过滤
 │   ├── notifier/        # 完成通知与可选 SMTP

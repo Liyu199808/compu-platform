@@ -156,6 +156,49 @@ func scanAuthUser(row *sql.Row) (domain.User, error) {
 	return user, nil
 }
 
+// ListUsers 返回全部用户（管理员只读面板使用），按注册时间升序。
+// 不查询 password_hash，避免敏感字段进入上层。
+func (s *DB) ListUsers(ctx context.Context) ([]domain.User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, username, role, email, email_notify, created_at
+		 FROM users
+		 ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("查询用户列表失败：%w", err)
+	}
+	defer rows.Close()
+
+	users := make([]domain.User, 0)
+	for rows.Next() {
+		var (
+			user         domain.User
+			role         string
+			email        sql.NullString
+			emailNotify  int
+			createdAtRaw string
+		)
+		if err := rows.Scan(&user.ID, &user.Username, &role, &email, &emailNotify, &createdAtRaw); err != nil {
+			return nil, fmt.Errorf("读取用户失败：%w", err)
+		}
+		if email.Valid {
+			value := email.String
+			user.Email = &value
+		}
+		user.Role = domain.Role(role)
+		user.EmailNotify = emailNotify != 0
+		createdAt, err := parseAuthTime(createdAtRaw)
+		if err != nil {
+			return nil, fmt.Errorf("解析用户 created_at 失败：%w", err)
+		}
+		user.CreatedAt = createdAt
+		users = append(users, user)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历用户列表失败：%w", err)
+	}
+	return users, nil
+}
+
 func nullableAuthEmail(email *string) any {
 	if email == nil {
 		return nil

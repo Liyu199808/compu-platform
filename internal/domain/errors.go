@@ -33,6 +33,9 @@ var (
 	ErrTaskNotFound       = NewError(404, "TASK_NOT_FOUND", "任务不存在")
 	ErrUsernameTaken      = NewError(409, "USERNAME_TAKEN", "用户名已被占用")
 	ErrInvalidTransition  = NewError(409, "INVALID_TRANSITION", "当前状态不允许该操作")
-	ErrRateLimited        = NewError(429, "RATE_LIMITED", "请求过于频繁")
-	ErrInternal           = NewError(500, "INTERNAL", "服务器内部错误")
+	// 提交幂等键：格式非法 400；同一 key 对应不同请求 409。
+	ErrInvalidIdempotencyKey = NewError(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key 不合法")
+	ErrIdempotencyKeyReused  = NewError(409, "IDEMPOTENCY_KEY_REUSED", "同一幂等键对应了不同的请求")
+	ErrRateLimited           = NewError(429, "RATE_LIMITED", "请求过于频繁")
+	ErrInternal              = NewError(500, "INTERNAL", "服务器内部错误")
 )

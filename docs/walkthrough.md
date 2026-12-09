@@ -118,17 +118,17 @@ internal/service/notify_hook.go:NotifyHook.onTransition
 
 测试：`TestOpenAppliesMigrations`、`TestApplyTransitionWritesFailReason`、`TestApplyTransitionKeepsFailReasonWhenNotProvided`、`TestStoreRecoveryPersistsTasksEventsNodesSessions`、`TestUpsertNodesRejectsBelowRunning`。
 
-### 3.5 `internal/scheduler` — FIFO + Best-Fit
+### 3.5 `internal/scheduler` — FIFO + 队头预留 + Best-Fit
 
 | 符号 | 作用 |
 | --- | --- |
-| `Store` | 只依赖 `ListQueued`、`FreeGPUsByNode`、`ApplyTransition` |
-| `Scheduler.RunOnce` | 持锁执行一轮；按 `(created_at,id)` 严格 FIFO；队头放不下立即结束 |
-| `bestFit` | 选 `free >= need` 中 free 最小的节点；并列按节点名升序 |
+| `Store` | 只依赖 `ListQueued`、`FreeGPUsByNode`、`NodeTotalGPUs`、`ApplyTransition` |
+| `Scheduler.RunOnce` | 持锁执行一轮；按 `(created_at,id)` 尝试；队头放不下时记录受保护队头，后队只使用总容量小于队头需求的节点 |
+| `bestFit` / `bestFitBelowTotal` | 选 `free >= need` 中 free 最小的节点；并列按节点名升序；后者只在非预留节点上选择 |
 
-讲解重点：严格 FIFO 意味着不回填，队头阻塞是刻意取舍；Best-Fit 让大任务优先使用大节点的剩余空间。CAS 失败（任务刚被取消）跳过且不扣空闲量。`created_at` 在库里按秒存储，因此同一秒内提交的任务按 `id` 并列排序；正常人工提交间隔通常大于 1 秒。
+讲解重点：队头放得下时仍先于后队；队头放不下时，总容量 >= 队头需求的节点保留给它，后队只能使用永远放不下队头的节点（如 2 卡节点借给 4 卡队头）。这样避免队头阻塞，又不会延迟队头；代价是预留节点可能暂时空转。CAS 失败（任务刚被取消）跳过且不扣空闲量。`created_at` 在库里按秒存储，因此同一秒内提交的任务按 `id` 并列排序；正常人工提交间隔通常大于 1 秒。
 
-测试：`TestRunOnceBestFitScenario`、`TestBestFitPicksSmallestSufficientNode`、`TestBestFitTieBreaksByName`、`TestHeadOfLineBlocking`、`TestNoCrossNodeSplit`、`TestRunOnceProcessesInCreatedAtThenIDOrder`、`TestRunOnceSkipsWhenCASFails`。
+测试：`TestRunOnceBestFitScenario`、`TestBestFitPicksSmallestSufficientNode`、`TestBestFitTieBreaksByName`、`TestHeadReservationAllowsBackfillOnNonReservedNode`、`TestHeadReservationKeepsCapableNodeFree`、`TestHeadReservationRejectsTaskTooLargeForNonReservedNode`、`TestNoCrossNodeSplit`、`TestRunOnceProcessesInCreatedAtThenIDOrder`、`TestRunOnceSkipsWhenCASFails`。
 
 ### 3.6 `internal/executor` — 到期任务
 

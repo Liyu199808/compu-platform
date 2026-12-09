@@ -42,6 +42,7 @@ type Store interface {
 	CreateUserWithSession(ctx context.Context, u domain.User, sess domain.Session) (bool, error)
 	UserByUsername(ctx context.Context, username string) (domain.User, error)
 	UserByID(ctx context.Context, id string) (domain.User, error)
+	ListUsers(ctx context.Context) ([]domain.User, error)
 	UpdateUserProfile(ctx context.Context, id string, email *string, emailNotify bool) (domain.User, error)
 	CreateSession(ctx context.Context, sess domain.Session) error
 	SessionByTokenHash(ctx context.Context, tokenHash string) (domain.Session, error)
@@ -258,6 +259,15 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID string, patch Pr
 		return nil, domain.ErrInternal
 	}
 	return &updated, nil
+}
+
+// ListUsers 返回全部用户，仅供管理员只读面板使用；路由层用 RequireAdmin 保护。
+func (s *AuthService) ListUsers(ctx context.Context) ([]domain.User, error) {
+	users, err := s.store.ListUsers(ctx)
+	if err != nil {
+		return nil, domain.ErrInternal
+	}
+	return users, nil
 }
 
 // newSession 生成 32 字节随机 token 与对应会话；DB 只保存 token 的 SHA-256。

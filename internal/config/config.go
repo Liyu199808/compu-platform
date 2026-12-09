@@ -15,6 +15,7 @@ import (
 type SMTPConfig struct {
 	Host     string
 	Port     int
+	TLS      string // auto / starttls / implicit / none
 	Username string
 	Password string
 	From     string
@@ -77,6 +78,11 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("SMTP_PORT 必须在 1 到 65535 之间，当前为 %d", smtpPort)
 	}
 
+	smtpTLS, err := smtpTLSEnv("SMTP_TLS", "auto")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		Port:            port,
 		DBPath:          stringEnv("DB_PATH", "data/platform.db"),
@@ -89,11 +95,25 @@ func Load() (*Config, error) {
 		SMTP: SMTPConfig{
 			Host:     os.Getenv("SMTP_HOST"),
 			Port:     smtpPort,
+			TLS:      smtpTLS,
 			Username: os.Getenv("SMTP_USERNAME"),
 			Password: os.Getenv("SMTP_PASSWORD"),
 			From:     os.Getenv("SMTP_FROM"),
 		},
 	}, nil
+}
+
+// smtpTLSEnv 读取并校验 SMTP_TLS；空值使用 auto。
+func smtpTLSEnv(key, fallback string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if raw == "" {
+		return fallback, nil
+	}
+	switch raw {
+	case "auto", "starttls", "implicit", "none":
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s 必须是 auto/starttls/implicit/none，当前为 %q", key, raw)
 }
 
 // stringEnv 读取字符串环境变量；空值视为未设置并返回默认值。

@@ -196,6 +196,28 @@ func TestSMTPLogMailerContent(t *testing.T) {
 	}
 }
 
+func TestSMTPMailerEffectiveTLS(t *testing.T) {
+	cases := []struct {
+		name string
+		tls  string
+		port int
+		want string
+	}{
+		{"auto 587 -> starttls", "", 587, "starttls"},
+		{"auto 465 -> implicit", "auto", 465, "implicit"},
+		{"explicit starttls wins over port", "starttls", 465, "starttls"},
+		{"explicit implicit wins over port", "implicit", 587, "implicit"},
+		{"none", "none", 587, "none"},
+		{"unknown falls back to auto", "ssl", 465, "implicit"},
+	}
+	for _, tc := range cases {
+		mailer := NewSMTPMailer(config.SMTPConfig{Host: "smtp.example.com", Port: tc.port, TLS: tc.tls}, nil)
+		if got := mailer.effectiveTLS(); got != tc.want {
+			t.Fatalf("%s: effectiveTLS() = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestSMTPMailerSkipsWhenUnconfigured(t *testing.T) {
 	buf := &syncBuffer{}
 	mailer := NewSMTPMailer(config.SMTPConfig{Host: ""}, log.New(buf, "", 0))

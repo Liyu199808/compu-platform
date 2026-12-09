@@ -25,6 +25,7 @@ type NotificationStore interface {
 	TaskStore
 	ListQueued(ctx context.Context) ([]domain.Task, error)
 	FreeGPUsByNode(ctx context.Context) (map[string]int, error)
+	NodeTotalGPUs(ctx context.Context) (map[string]int, error)
 }
 
 // NotificationReader 是通知钩子读取任务、集群与用户的最小契约。
@@ -71,6 +72,16 @@ func (s *notifyingStore) CreateTask(ctx context.Context, task domain.Task, event
 	}
 	s.hook.safe(func() { s.hook.onCreated(ctx, task) })
 	return nil
+}
+
+// CreateTaskIdempotent 只在真正创建（非重放）时发布创建事件，避免重试造成重复 SSE。
+func (s *notifyingStore) CreateTaskIdempotent(ctx context.Context, task domain.Task, event domain.TaskEvent, key, requestHash string) (store.IdempotentCreateResult, error) {
+	res, err := s.NotificationStore.CreateTaskIdempotent(ctx, task, event, key, requestHash)
+	if err != nil || res.Replayed {
+		return res, err
+	}
+	s.hook.safe(func() { s.hook.onCreated(ctx, task) })
+	return res, nil
 }
 
 func (s *notifyingStore) ApplyTransition(ctx context.Context, tr domain.Transition) (bool, error) {

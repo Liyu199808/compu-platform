@@ -7,6 +7,7 @@ import { ApiError } from '../../lib/api'
 import {
   createTask,
   isUnauthorizedError,
+  newIdempotencyKey,
   toUserMessage,
   validateDurationSec,
   validateGpuCount,
@@ -34,11 +35,17 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
   const [errors, setErrors] = useState<FieldErrors>({})
   const [submitting, setSubmitting] = useState(false)
   const lockRef = useRef(false)
+  // 一次逻辑提交的幂等键：网络重试复用；用户修改字段后视为新提交。
+  const idempotencyKeyRef = useRef<string | null>(null)
 
   const disabled = submitting || maxGpus < 1
 
   function clearError(field: keyof FieldErrors) {
     setErrors((current) => (current[field] ? { ...current, [field]: undefined } : current))
+  }
+
+  function markEdited() {
+    idempotencyKeyRef.current = null
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -70,8 +77,12 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
     const input: CreateTaskInput = { name: name.trim(), gpu_count: Number(gpu.trim()) }
     if (duration.trim()) input.duration_sec = Number(duration.trim())
 
+    const idempotencyKey = idempotencyKeyRef.current ?? newIdempotencyKey()
+    idempotencyKeyRef.current = idempotencyKey
+
     try {
-      await createTask(input)
+      await createTask(input, idempotencyKey)
+      idempotencyKeyRef.current = null
       pushToast('任务已提交', 'success')
       setName('')
       setGpu('1')
@@ -79,22 +90,37 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
       setErrors({})
       onSubmitted()
     } catch (error) {
-      if (isUnauthorizedError(error)) return
+      if (isUnauthorizedError(error)) {
+        idempotencyKeyRef.current = null
+        return
+      }
       if (error instanceof ApiError) {
+        if (error.code === 'IDEMPOTENCY_KEY_REUSED') {
+          idempotencyKeyRef.current = null
+          pushToast('本次提交状态异常，请重新提交', 'error')
+          return
+        }
         if (error.code === 'INVALID_NAME') {
+          idempotencyKeyRef.current = null
           setErrors({ name: error.message })
           focusField('task-name')
           return
         }
         if (error.code === 'INVALID_GPU_COUNT') {
+          idempotencyKeyRef.current = null
           setErrors({ gpu: error.message })
           focusField('task-gpu')
           return
         }
         if (error.code === 'INVALID_DURATION') {
+          idempotencyKeyRef.current = null
           setErrors({ duration: error.message })
           focusField('task-duration')
           return
+        }
+        // 其他 4xx 视为请求本身有问题；修好后重提应使用新 key。
+        if (error.status >= 400 && error.status < 500) {
+          idempotencyKeyRef.current = null
         }
       }
       pushToast(toUserMessage(error), 'error')
@@ -113,6 +139,7 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
         onChange={(event) => {
           setName(event.target.value)
           clearError('name')
+          markEdited()
         }}
         error={errors.name}
         hint="1–64 个字符"
@@ -131,6 +158,7 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
         onChange={(event) => {
           setGpu(event.target.value)
           clearError('gpu')
+          markEdited()
         }}
         error={errors.gpu}
         hint={maxGpus > 0 ? `1–${maxGpus}（最大单节点容量）` : '暂无可用节点，无法提交任务'}
@@ -147,6 +175,7 @@ export function SubmitTaskForm({ maxGpus, onSubmitted }: SubmitTaskFormProps) {
         onChange={(event) => {
           setDuration(event.target.value)
           clearError('duration')
+          markEdited()
         }}
         error={errors.duration}
         hint="留空表示需手动完成"

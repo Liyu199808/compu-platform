@@ -19,6 +19,7 @@ var envKeys = []string{
 	"PUBLIC_ORIGIN",
 	"SMTP_HOST",
 	"SMTP_PORT",
+	"SMTP_TLS",
 	"SMTP_USERNAME",
 	"SMTP_PASSWORD",
 	"SMTP_FROM",
@@ -65,6 +66,18 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.SMTP.Port != 587 {
 		t.Fatalf("SMTP_PORT 默认值错误：got=%d", cfg.SMTP.Port)
+	}
+	if cfg.SMTP.TLS != "auto" {
+		t.Fatalf("SMTP_TLS 默认值错误：got=%q", cfg.SMTP.TLS)
+	}
+}
+
+func TestLoadRejectsInvalidSMTPTLS(t *testing.T) {
+	resetEnv(t)
+	t.Setenv("SMTP_TLS", "ssl")
+
+	if _, err := config.Load(); err == nil {
+		t.Fatal("非法 SMTP_TLS 应返回错误")
 	}
 }
 

@@ -3,11 +3,18 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Liyu199808/compu-platform/internal/domain"
+
+	"modernc.org/sqlite"
 )
+
+// idempotencyKeyTTL 是提交幂等键的保留时间；过期后同一 key 视为新提交。
+const idempotencyKeyTTL = 24 * time.Hour
 
 // TaskWithOwner 是任务与其所有者用户名的组合，管理员列表与详情使用。
 type TaskWithOwner struct {
@@ -124,22 +131,7 @@ func (s *DB) CreateTask(ctx context.Context, task domain.Task, event domain.Task
 		_ = tx.Rollback()
 	}()
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO tasks(id, owner_id, name, gpu_count, status, node_name, duration_sec,
-		                   created_at, started_at, finished_at, fail_reason)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		task.ID,
-		task.OwnerID,
-		task.Name,
-		task.GPUCount,
-		string(task.Status),
-		nullableString(task.NodeName),
-		nullableInt(task.DurationSec),
-		formatAuthTime(task.CreatedAt),
-		nullableTime(task.StartedAt),
-		nullableTime(task.FinishedAt),
-		nullableString(task.FailReason),
-	); err != nil {
+	if err := insertTask(ctx, tx, task); err != nil {
 		return fmt.Errorf("插入任务失败：%w", err)
 	}
 
@@ -154,6 +146,103 @@ func (s *DB) CreateTask(ctx context.Context, task domain.Task, event domain.Task
 		return fmt.Errorf("提交创建任务事务失败：%w", err)
 	}
 	return nil
+}
+
+// IdempotentCreateResult 是幂等创建的结果；Replayed=true 表示命中已有 key。
+type IdempotentCreateResult struct {
+	TaskID   string
+	Replayed bool
+}
+
+// CreateTaskIdempotent 在 (owner_id, key) 唯一约束下创建任务。
+// 同 key + 同 requestHash → 返回原任务（Replayed=true）；
+// 同 key + 不同 requestHash → domain.ErrIdempotencyKeyReused。
+// DSN 的 _txlock=immediate 让事务从 BEGIN 起持有写锁，SELECT 与写入之间
+// 不会被其他写事务插入；过期 key 在事务内懒清理。
+func (s *DB) CreateTaskIdempotent(ctx context.Context, task domain.Task, event domain.TaskEvent, key, requestHash string) (IdempotentCreateResult, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("开启幂等创建事务失败：%w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	// 用任务创建时间做基准，测试可用 FakeClock 控制。
+	cutoff := formatAuthTime(task.CreatedAt.Add(-idempotencyKeyTTL))
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM idempotency_keys WHERE created_at < ?`, cutoff,
+	); err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("清理过期幂等键失败：%w", err)
+	}
+
+	var existingHash, existingTaskID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT request_hash, task_id FROM idempotency_keys WHERE owner_id = ? AND key = ?`,
+		task.OwnerID, key,
+	).Scan(&existingHash, &existingTaskID)
+	switch {
+	case err == nil:
+		if existingHash != requestHash {
+			return IdempotentCreateResult{}, domain.ErrIdempotencyKeyReused
+		}
+		return IdempotentCreateResult{TaskID: existingTaskID, Replayed: true}, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return IdempotentCreateResult{}, fmt.Errorf("查询幂等键失败：%w", err)
+	}
+
+	if err := insertTask(ctx, tx, task); err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("插入任务失败：%w", err)
+	}
+	if event.TaskID == "" {
+		event.TaskID = task.ID
+	}
+	if err := insertTaskEvent(ctx, tx, event); err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("写入任务提交事件失败：%w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO idempotency_keys(owner_id, key, request_hash, task_id, created_at)
+		 VALUES(?, ?, ?, ?, ?)`,
+		task.OwnerID, key, requestHash, task.ID, formatAuthTime(task.CreatedAt),
+	); err != nil {
+		if isUniqueIdempotencyViolation(err) {
+			// 防御性兜底：immediate 写锁下不应发生；回滚后按已有记录处理。
+			_ = tx.Rollback()
+			return s.lookupIdempotent(ctx, task.OwnerID, key, requestHash)
+		}
+		return IdempotentCreateResult{}, fmt.Errorf("写入幂等键失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("提交幂等创建事务失败：%w", err)
+	}
+	return IdempotentCreateResult{TaskID: task.ID}, nil
+}
+
+func (s *DB) lookupIdempotent(ctx context.Context, ownerID, key, requestHash string) (IdempotentCreateResult, error) {
+	var hash, taskID string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT request_hash, task_id FROM idempotency_keys WHERE owner_id = ? AND key = ?`,
+		ownerID, key,
+	).Scan(&hash, &taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdempotentCreateResult{}, fmt.Errorf("幂等键冲突但记录不存在")
+	}
+	if err != nil {
+		return IdempotentCreateResult{}, fmt.Errorf("读取幂等键失败：%w", err)
+	}
+	if hash != requestHash {
+		return IdempotentCreateResult{}, domain.ErrIdempotencyKeyReused
+	}
+	return IdempotentCreateResult{TaskID: taskID, Replayed: true}, nil
+}
+
+func isUniqueIdempotencyViolation(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	return sqliteErr.Code() == sqliteConstraintUnique &&
+		strings.Contains(sqliteErr.Error(), "idempotency_keys")
 }
 
 // GetTask 按主键查询任务并带出所有者用户名；未找到时返回 sql.ErrNoRows。
@@ -286,6 +375,30 @@ func (s *DB) FreeGPUsByNode(ctx context.Context) (map[string]int, error) {
 		return nil, fmt.Errorf("遍历节点空闲 GPU 失败：%w", err)
 	}
 	return free, nil
+}
+
+// NodeTotalGPUs 返回每个节点的总 GPU 容量；用于调度器的队头预留判断。
+func (s *DB) NodeTotalGPUs(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT name, total_gpus FROM nodes ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("查询节点总容量失败：%w", err)
+	}
+	defer rows.Close()
+
+	totals := make(map[string]int)
+	for rows.Next() {
+		var name string
+		var count int
+		if err := rows.Scan(&name, &count); err != nil {
+			return nil, fmt.Errorf("读取节点总容量失败：%w", err)
+		}
+		totals[name] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历节点总容量失败：%w", err)
+	}
+	return totals, nil
 }
 
 // ListDueTasks 返回 now 时刻已到期的 RUNNING 任务。
@@ -507,6 +620,26 @@ func (s *DB) ApplyTransition(ctx context.Context, tr domain.Transition) (bool, e
 }
 
 // insertTaskEvent 写入一条任务事件；时间零值时使用当前 UTC。
+func insertTask(ctx context.Context, ex taskExecer, task domain.Task) error {
+	_, err := ex.ExecContext(ctx,
+		`INSERT INTO tasks(id, owner_id, name, gpu_count, status, node_name, duration_sec,
+		                   created_at, started_at, finished_at, fail_reason)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.ID,
+		task.OwnerID,
+		task.Name,
+		task.GPUCount,
+		string(task.Status),
+		nullableString(task.NodeName),
+		nullableInt(task.DurationSec),
+		formatAuthTime(task.CreatedAt),
+		nullableTime(task.StartedAt),
+		nullableTime(task.FinishedAt),
+		nullableString(task.FailReason),
+	)
+	return err
+}
+
 func insertTaskEvent(ctx context.Context, ex taskExecer, event domain.TaskEvent) error {
 	createdAt := event.CreatedAt
 	if createdAt.IsZero() {
