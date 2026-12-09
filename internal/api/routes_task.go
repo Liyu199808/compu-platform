@@ -131,8 +131,7 @@ func (h *taskHandler) create(c *gin.Context) {
 	}
 
 	var req createTaskRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.WriteError(c, domain.ErrInvalidJSON)
+	if !middleware.BindJSON(c, &req) {
 		return
 	}
 

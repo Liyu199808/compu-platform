@@ -198,6 +198,40 @@ docker compose up --build -d
    然后 `docker compose up -d --force-recreate app`。
 4. 切回 ≤8 节点配置并重建，确认恢复全量卡片。
 
+## 11. 安全与请求限制
+
+### 11A. 安全响应头
+
+```bash
+curl -sS -D - -o /dev/null $BASE/api/healthz | grep -Ei 'x-content-type|x-frame|referrer|permissions|strict-transport'
+```
+
+预期：前四个头存在；`COOKIE_SECURE=true` 或直连 TLS 时额外出现 `Strict-Transport-Security`。
+
+### 11B. 请求体上限
+
+```bash
+printf '{"username":"a","password":"' > /tmp/big.json
+head -c 1048586 /dev/zero | tr '\0' 'x' >> /tmp/big.json
+printf '"}' >> /tmp/big.json
+curl -sS -o - -w '\nstatus=%{http_code}\n' \
+  -H 'Content-Type: application/json' \
+  --data-binary @/tmp/big.json \
+  $BASE/api/auth/login
+```
+
+预期：`status=413`，错误码 `PAYLOAD_TOO_LARGE`；正常大小的登录/提交不受影响。
+
+### 11C. 反向代理下的真实 IP
+
+- 不配置 `TRUSTED_PROXIES`：伪造 `X-Forwarded-For` 不改变限流 key。
+- 配置 `TRUSTED_PROXIES=127.0.0.1/32` 并让请求从本机代理发出：不同 `X-Forwarded-For` 应各自获得独立限流桶。
+- 直连客户端直接带 `X-Forwarded-For`：必须仍按 TCP 对端地址限流。
+
+### 11D. 过期会话清理
+
+启动时与每小时会删除 `expires_at < now` 的会话；日志出现“已清理过期会话”即表示生效。登录态校验行为不变。
+
 ## 附录：curl 辅助命令
 
 `cookies.txt` 是当前用户自己的 cookie jar；不要用它测试越权，越权需要两个不同的 jar。

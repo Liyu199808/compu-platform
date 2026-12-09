@@ -469,6 +469,7 @@ SSE 事件：
 | 409 | `USERNAME_TAKEN` | 用户名重复 |
 | 409 | `INVALID_TRANSITION` | 非法状态转移 |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | 同一幂等键对应了不同的请求 |
+| 413 | `PAYLOAD_TOO_LARGE` | 请求体超过 1 MiB |
 | 429 | `RATE_LIMITED` | 触发限流 |
 | 500 | `INTERNAL` | 兜底；日志记录 request id |
 
@@ -477,6 +478,10 @@ SSE 事件：
 ```json
 { "error": { "code": "INVALID_GPU_COUNT", "message": "GPU 数量必须在 1 到 4 之间" } }
 ```
+
+请求体上限 1 MiB；服务端设置 `ReadHeaderTimeout`、`ReadTimeout` 与 `IdleTimeout`，不设 `WriteTimeout`（SSE 长连接由 handler 逐帧控制）。
+所有响应附带 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 与 `Permissions-Policy`；`COOKIE_SECURE=true` 或直连 TLS 时附带 HSTS。
+限流默认只信任 TCP 对端地址；配置 `TRUSTED_PROXIES` 后，仅来自受信网段的请求才解析 `X-Forwarded-For` 的最右未受信地址。
 
 ### 7.5 权限与可见性
 

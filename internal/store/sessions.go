@@ -63,6 +63,22 @@ func (s *DB) SessionByTokenHash(ctx context.Context, tokenHash string) (domain.S
 	return sess, nil
 }
 
+// DeleteExpiredSessions 删除 expires_at 早于 now 的会话，返回删除行数。
+// 时间是统一格式的 UTC RFC3339 文本，字典序比较与时间序一致。
+func (s *DB) DeleteExpiredSessions(ctx context.Context, now time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE expires_at < ?`, formatAuthTime(now),
+	)
+	if err != nil {
+		return 0, fmt.Errorf("清理过期会话失败：%w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("读取清理会话影响行数失败：%w", err)
+	}
+	return affected, nil
+}
+
 // DeleteSession 删除会话；删除 0 行不算错误，保证登出幂等。
 func (s *DB) DeleteSession(ctx context.Context, tokenHash string) error {
 	if _, err := s.db.ExecContext(ctx,

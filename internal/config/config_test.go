@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ var envKeys = []string{
 	"SESSION_TTL",
 	"BCRYPT_COST",
 	"PUBLIC_ORIGIN",
+	"TRUSTED_PROXIES",
 	"SMTP_HOST",
 	"SMTP_PORT",
 	"SMTP_TLS",
@@ -69,6 +71,48 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.SMTP.TLS != "auto" {
 		t.Fatalf("SMTP_TLS 默认值错误：got=%q", cfg.SMTP.TLS)
+	}
+	if len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("TRUSTED_PROXIES 默认值应为空：%v", cfg.TrustedProxies)
+	}
+}
+
+func TestLoadParsesTrustedProxies(t *testing.T) {
+	resetEnv(t)
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1/32, ::1, 10.0.0.0/8")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() 返回错误：%v", err)
+	}
+	if len(cfg.TrustedProxies) != 3 {
+		t.Fatalf("TRUSTED_PROXIES 数量错误：got=%d", len(cfg.TrustedProxies))
+	}
+	if !cfg.TrustedProxies[0].Contains(netip.MustParseAddr("127.0.0.1")) {
+		t.Fatalf("未解析出 127.0.0.1/32：%v", cfg.TrustedProxies[0])
+	}
+	if !cfg.TrustedProxies[1].Contains(netip.MustParseAddr("::1")) {
+		t.Fatalf("未把单个 IP 解析为 /128：%v", cfg.TrustedProxies[1])
+	}
+	if !cfg.TrustedProxies[2].Contains(netip.MustParseAddr("10.1.2.3")) {
+		t.Fatalf("未解析出 10.0.0.0/8：%v", cfg.TrustedProxies[2])
+	}
+}
+
+func TestLoadRejectsInvalidTrustedProxies(t *testing.T) {
+	cases := []string{
+		"not-a-cidr",
+		"127.0.0.1/33",
+		"127.0.0.1,,::1",
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			resetEnv(t)
+			t.Setenv("TRUSTED_PROXIES", raw)
+			if _, err := config.Load(); err == nil {
+				t.Fatalf("TRUSTED_PROXIES=%q 预期报错，实际成功", raw)
+			}
+		})
 	}
 }
 

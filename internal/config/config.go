@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -31,7 +32,10 @@ type Config struct {
 	SessionTTL      time.Duration
 	BcryptCost      int
 	PublicOrigin    string
-	SMTP            SMTPConfig
+	// TrustedProxies 是允许提供 X-Forwarded-For 的反向代理网段。
+	// 为空表示不信任任何代理，只使用 TCP 对端地址。
+	TrustedProxies []netip.Prefix
+	SMTP           SMTPConfig
 }
 
 // Load 从环境变量读取配置并校验；未设置的变量使用默认值。
@@ -83,6 +87,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	trustedProxies, err := parseTrustedProxies(os.Getenv("TRUSTED_PROXIES"))
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		Port:            port,
 		DBPath:          stringEnv("DB_PATH", "data/platform.db"),
@@ -92,6 +101,7 @@ func Load() (*Config, error) {
 		SessionTTL:      ttl,
 		BcryptCost:      bcryptCost,
 		PublicOrigin:    os.Getenv("PUBLIC_ORIGIN"),
+		TrustedProxies:  trustedProxies,
 		SMTP: SMTPConfig{
 			Host:     os.Getenv("SMTP_HOST"),
 			Port:     smtpPort,
@@ -161,6 +171,35 @@ func durationEnv(key string, fallback time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s 必须是合法时长（如 168h），当前为 %q", key, raw)
 	}
 	return v, nil
+}
+
+// parseTrustedProxies 解析逗号分隔的 CIDR；也接受不带掩码的单个 IP（按 /32 或 /128 处理）。
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+
+	parts := strings.Split(raw, ",")
+	prefixes := make([]netip.Prefix, 0, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			return nil, fmt.Errorf("TRUSTED_PROXIES 中存在空项：%q", raw)
+		}
+
+		if prefix, err := netip.ParsePrefix(item); err == nil {
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+
+		addr, err := netip.ParseAddr(item)
+		if err != nil {
+			return nil, fmt.Errorf("TRUSTED_PROXIES 项必须是 CIDR 或 IP，当前为 %q", item)
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+	}
+	return prefixes, nil
 }
 
 // parseNodes 解析形如 "node-a:4,node-b:2" 的节点配置。

@@ -53,6 +53,19 @@ func run() error {
 	cancel()
 
 	clk := clock.NewRealClock()
+
+	// 过期会话清理：启动时先跑一次，之后每小时一次；随优雅关闭停止。
+	cleanupCtx, stopCleaner := context.WithCancel(context.Background())
+	cleanerDone := make(chan struct{})
+	go func() {
+		defer close(cleanerDone)
+		service.NewSessionCleaner(db, clk).Run(cleanupCtx)
+	}()
+	defer func() {
+		stopCleaner()
+		<-cleanerDone
+	}()
+
 	hub := eventhub.NewHub()
 	mailer := notifier.NewSMTPMailer(cfg.SMTP, log.Default())
 	completionNotifier := notifier.NewCompositeNotifier(hub, mailer, log.Default())
@@ -77,6 +90,10 @@ func run() error {
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+		// 不设 WriteTimeout：SSE 是长连接，写超时由 handler 内部逐帧控制。
 	}
 	// SSE 是长连接；关闭 hub 让 handler 退出，避免优雅关闭超时。
 	srv.RegisterOnShutdown(hub.CloseAll)

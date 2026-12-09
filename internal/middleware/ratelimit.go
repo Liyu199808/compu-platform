@@ -2,8 +2,8 @@ package middleware
 
 import (
 	"math"
-	"net"
-	"net/http"
+	"net/netip"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -14,7 +14,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const authRateLimitMaxBuckets = 4096
+const (
+	authRateLimitMaxBuckets = 4096
+	// 超限时腾出约 10% 余量，避免新增一个桶就再次触发清理。
+	authRateLimitEvictPercent = 90
+)
 
 type authBucket struct {
 	tokens float64
@@ -28,6 +32,8 @@ type RateLimiter struct {
 	limit        float64
 	refillPerSec float64
 	per          time.Duration
+	maxBuckets   int
+	lastCleanup  time.Time
 	clk          clock.Clock
 }
 
@@ -47,6 +53,8 @@ func NewRateLimiter(limit int, per time.Duration, clk clock.Clock) *RateLimiter 
 		limit:        float64(limit),
 		refillPerSec: float64(limit) / per.Seconds(),
 		per:          per,
+		maxBuckets:   authRateLimitMaxBuckets,
+		lastCleanup:  clk.Now(),
 		clk:          clk,
 	}
 }
@@ -58,9 +66,7 @@ func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if len(l.buckets) > authRateLimitMaxBuckets {
-		l.cleanupLocked(now)
-	}
+	l.cleanupIfNeededLocked(now)
 
 	bucket, ok := l.buckets[key]
 	if !ok {
@@ -83,18 +89,70 @@ func (l *RateLimiter) Allow(key string) (bool, time.Duration) {
 	return false, wait
 }
 
-func (l *RateLimiter) cleanupLocked(now time.Time) {
+// cleanupIfNeededLocked 把清理限制为每周期最多一次，并在超硬上限时淘汰最旧桶。
+// 空闲满一个周期的桶按令牌桶速率必然已回满，删除它们不改变限流语义。
+func (l *RateLimiter) cleanupIfNeededLocked(now time.Time) {
+	overCap := len(l.buckets) > l.maxBuckets
+	due := now.Sub(l.lastCleanup) >= l.per
+	if !overCap && !due {
+		return
+	}
+
 	for key, bucket := range l.buckets {
-		if bucket.tokens >= l.limit && now.Sub(bucket.last) >= l.per {
+		if now.Sub(bucket.last) >= l.per {
 			delete(l.buckets, key)
 		}
 	}
+
+	if len(l.buckets) > l.maxBuckets {
+		target := l.maxBuckets * authRateLimitEvictPercent / 100
+		if target < 1 {
+			target = 1
+		}
+		l.evictOldestLocked(len(l.buckets) - target)
+	}
+	l.lastCleanup = now
+}
+
+// evictOldestLocked 按最后活跃时间删除最旧的 count 个桶。
+func (l *RateLimiter) evictOldestLocked(count int) {
+	if count <= 0 {
+		return
+	}
+	type entry struct {
+		key  string
+		last time.Time
+	}
+	entries := make([]entry, 0, len(l.buckets))
+	for key, bucket := range l.buckets {
+		entries = append(entries, entry{key: key, last: bucket.last})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].last.Equal(entries[j].last) {
+			return entries[i].last.Before(entries[j].last)
+		}
+		return entries[i].key < entries[j].key
+	})
+	if count > len(entries) {
+		count = len(entries)
+	}
+	for _, item := range entries[:count] {
+		delete(l.buckets, item.key)
+	}
+}
+
+// Len 返回当前桶数量，供测试与诊断使用。
+func (l *RateLimiter) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.buckets)
 }
 
 // RateLimit 把限流器挂成 gin 中间件；超限返回 429 + Retry-After。
-func RateLimit(limiter *RateLimiter) gin.HandlerFunc {
+// trusted 是允许提供 X-Forwarded-For 的反向代理网段。
+func RateLimit(limiter *RateLimiter, trusted []netip.Prefix) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		allowed, retryAfter := limiter.Allow(authClientIP(c.Request))
+		allowed, retryAfter := limiter.Allow(ClientIP(c.Request, trusted))
 		if !allowed {
 			seconds := int(math.Ceil(retryAfter.Seconds()))
 			if seconds < 1 {
@@ -106,13 +164,4 @@ func RateLimit(limiter *RateLimiter) gin.HandlerFunc {
 		}
 		c.Next()
 	}
-}
-
-// authClientIP 只信任 TCP 对端地址；gin 默认信任所有 X-Forwarded-For，不能用于限流。
-func authClientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
 }

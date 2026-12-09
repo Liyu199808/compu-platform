@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Liyu199808/compu-platform/internal/middleware"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -15,7 +17,13 @@ func NewRouter(deps *Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 
+	// 安全头对 API 与静态资源统一生效；HSTS 只按“已声明 HTTPS”配置下发。
+	hsts := deps != nil && deps.Config != nil && deps.Config.CookieSecure
+	r.Use(middleware.SecurityHeaders(hsts))
+
 	apiGroup := r.Group("/api")
+	// 请求体上限只约束 API；超出时由 middleware.BindJSON 返回 413。
+	apiGroup.Use(middleware.BodyLimit(middleware.DefaultMaxBodyBytes))
 	apiGroup.GET("/healthz", healthzHandler(deps))
 
 	RegisterAuthRoutes(apiGroup, deps)
