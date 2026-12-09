@@ -35,6 +35,7 @@ type CompositeNotifier struct {
 	email   EmailSender
 	logger  *slog.Logger
 	metrics *metrics.Metrics
+	pool    *EmailPool
 }
 
 // CompositeOption 用于可选依赖注入。
@@ -56,7 +57,18 @@ func NewCompositeNotifier(hub eventhub.Publisher, email EmailSender, logger *slo
 	for _, opt := range opts {
 		opt(n)
 	}
+	if email != nil {
+		n.pool = NewEmailPool(email, logger, n.metrics, 0, 0)
+	}
 	return n
+}
+
+// Close 停止邮件 worker 并等待队列排空；应在优雅关闭时调用。
+func (n *CompositeNotifier) Close(ctx context.Context) error {
+	if n == nil || n.pool == nil {
+		return nil
+	}
+	return n.pool.Close(ctx)
 }
 
 // TaskCompleted 发布 task.updated，并在用户开启邮件通知时异步发送一封邮件。
@@ -74,18 +86,10 @@ func (n *CompositeNotifier) TaskCompleted(_ context.Context, task domain.Task, u
 	}
 
 	subject, body := CompletionMessage(task)
-	n.metrics.EmailEnqueued()
-	go func() {
-		// 邮件发送不能复用请求 context：HTTP handler 返回后它必然已被取消。
-		ctx, cancel := context.WithTimeout(context.Background(), emailTimeout)
-		defer cancel()
-		if err := n.email.Send(ctx, to, subject, body); err != nil {
-			n.metrics.EmailSent("failure")
-			n.logger.Error("发送完成通知邮件失败", "to", to, "task_id", task.ID, "error", err)
-			return
-		}
-		n.metrics.EmailSent("success")
-	}()
+	if n.pool == nil {
+		return
+	}
+	n.pool.Enqueue(emailJob{taskID: task.ID, to: to, subject: subject, body: body})
 }
 
 // CompletionMessage 生成完成通知邮件的主题与正文。

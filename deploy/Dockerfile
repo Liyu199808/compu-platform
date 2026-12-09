@@ -11,7 +11,7 @@ COPY web/ ./
 RUN pnpm build
 
 # ---------- 后端构建 ----------
-FROM golang:1.24-alpine AS go-build
+FROM golang:1.26-alpine AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download

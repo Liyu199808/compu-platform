@@ -23,6 +23,16 @@ VITE_API_PORT=8080
 pnpm build      # tsc -b && vite build，产物在 web/dist
 ```
 
+## 测试
+
+```bash
+pnpm test       # Vitest：src/lib 下的纯函数
+pnpm e2e        # Playwright 主链路；先 pnpm exec playwright install chromium
+```
+
+`pnpm e2e` 会先构建前端，再用独立临时库启动 Go 服务（默认端口 18080），跑一条
+「注册 → 提交任务 → 自动完成 → 节点弹窗」链路；不进入 CI 门禁。
+
 构建后由 Go 服务在仓库根目录启动时托管 `web/dist`（`internal/api/router.go`），资源路径为
 绝对 `/assets/...`，因此不要修改 Vite 的 `base`。
 

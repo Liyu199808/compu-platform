@@ -90,6 +90,13 @@ func run() error {
 	hub := eventhub.NewHub()
 	mailer := notifier.NewSMTPMailer(cfg.SMTP, log.Default())
 	completionNotifier := notifier.NewCompositeNotifier(hub, mailer, logger, notifier.WithNotifierMetrics(m))
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := completionNotifier.Close(ctx); err != nil {
+			slog.Error("关闭邮件队列失败", "error", err)
+		}
+	}()
 
 	// 运行时与 SSE 共享同一个 hub：任务创建、调度、完成的事件都会进入同一条总线。
 	runtime, err := newTaskRuntimeWithNotifier(db, clk, hub, completionNotifier, m)

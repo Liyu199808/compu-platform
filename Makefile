@@ -1,7 +1,7 @@
 GO ?= go
 BIN := bin/server
 
-.PHONY: run build test test-race web-build check
+.PHONY: run build test test-race web-build web-test web-e2e check
 
 build:
 	$(GO) build -o $(BIN) ./cmd/server
@@ -18,6 +18,14 @@ test-race:
 web-build:
 	@if [ -d web ]; then cd web && pnpm install && pnpm build; else echo "web/ 尚未创建，跳过前端构建"; fi
 
+# 前端纯函数测试（Vitest）
+web-test:
+	@if [ -d web ]; then cd web && pnpm test; else echo "web/ 尚未创建，跳过前端测试"; fi
+
+# Playwright 主链路（首次需 pnpm exec playwright install chromium）
+web-e2e:
+	@if [ -d web ]; then cd web && pnpm e2e; else echo "web/ 尚未创建，跳过 E2E"; fi
+
 check:
 	$(GO) build ./...
 	$(GO) vet ./...
@@ -28,7 +36,9 @@ check:
 # 生成跨包覆盖率报告（与 DESIGN §9 的 store/scheduler/service 口径一致）；
 # coverage.out 已在 .gitignore 中。
 coverage:
-	$(GO) test -coverpkg=./... -coverprofile=coverage.out ./...
+	@# 只把有测试文件的包交给 go test；没有测试的包会被 -coverpkg=./... 统计到，
+	@# 但 Go 1.26 的 covdata 工具对这类包会报 "no such tool covdata"。
+	$(GO) test -coverpkg=./... -coverprofile=coverage.out $$($(GO) list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
 	$(GO) tool cover -func=coverage.out | tail -1
 
 # 对运行中的服务执行 200 并发提交，并断言集群不超卖（used_gpus <= total_gpus）。
@@ -44,4 +54,4 @@ smoke:
 	bash deploy/smoke-test.sh
 
 # 发布前本地门禁：构建、vet、全量测试、race、前端构建与覆盖率。
-release-check: check test-race web-build coverage
+release-check: check test-race web-build web-test coverage

@@ -21,8 +21,9 @@ import (
 //   - SMTP_HOST=log：把邮件写入日志（测试与演示用）；
 //   - 其他：正常 SMTP 发送，未配置 SMTP_FROM 时跳过。
 type SMTPMailer struct {
-	cfg    config.SMTPConfig
-	logger *log.Logger
+	cfg       config.SMTPConfig
+	logger    *log.Logger
+	tlsConfig *tls.Config // 测试可注入自签名证书的信任配置
 }
 
 // NewSMTPMailer 构造邮件发送器；logger 为 nil 时使用标准日志。
@@ -52,7 +53,10 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 
 	mode := m.effectiveTLS()
 	addr := net.JoinHostPort(rawHost, strconv.Itoa(m.cfg.Port))
-	tlsConfig := &tls.Config{ServerName: rawHost, MinVersion: tls.VersionTLS12}
+	tlsConfig := m.tlsConfig
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{ServerName: rawHost, MinVersion: tls.VersionTLS12}
+	}
 	dialer := &net.Dialer{Timeout: emailTimeout}
 
 	var conn net.Conn

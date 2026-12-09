@@ -12,7 +12,7 @@
 | 维度 | 选择 | 一句话理由 |
 |---|---|---|
 | 运行形态 | **浏览器 Web 应用**，`docker compose up` 后访问 `http://localhost:8080` | 不是桌面 App、不是 CLI；一个容器同时托管 API、SSE 和前端静态页 |
-| 后端语言 | Go 1.24 | 与 K8s 生态同语言，并发模型能讲清楚，单二进制 |
+| 后端语言 | Go 1.26 | 与 K8s 生态同语言，并发模型能讲清楚，单二进制 |
 | HTTP 框架 | **Gin** | 路由组、JSON 绑定、中间件写法统一；用户选定 |
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go、无 CGO）+ WAL | 可持久化、可演示重启恢复、面试官无需额外安装 |
 | 认证 | 服务端 Session + HttpOnly Cookie + bcrypt | 可服务端强制下线；token 只存哈希，DB 泄露也无法冒用 |
@@ -561,7 +561,8 @@ SSE 事件：
 - **只通知任务 owner**：管理员完成他人任务时，邮件发给 owner；管理员不会收到他人任务的完成邮件。
 - SMTP 配置齐全才发送；未配置自动跳过；`SMTP_HOST=log` 时把邮件写入服务端日志（测试用）。
 - `SMTP_TLS` 支持 `auto|starttls|implicit|none`；真实服务商通常 587 STARTTLS 或 465 隐式 TLS。
-- 异步发送，超时 5s；失败只记日志，**不影响 API 响应**。
+- 异步发送：固定 worker（默认 4）+ 有界队列（默认 256）；队列满直接丢弃并记日志，单封超时 5s，失败只记日志，**不影响 API 响应**。
+- 关闭时先停止接收新任务，再在 5s 内排空队列；重启不补发历史邮件。
 
 ### 8.5 可观测性
 
@@ -592,13 +593,19 @@ SSE 事件：
 | 幂等 | 同上 | 重复完成/取消返回码与 GPU 占用 |
 | 恢复 | `internal/service/recovery_test.go` | 重开 DB：RUNNING 保留、QUEUED 被调度、到期任务补完成、session 保留 |
 | 通知 | `internal/service/notifier_test.go` | 每个完成任务恰好一次通知；取消不通知；重复完成不重发 |
+| 邮件 | `internal/notifier/smtp_test.go`、`pool_test.go` | fake SMTP（明文/STARTTLS/隐式 TLS/认证失败/超时）；队列满丢弃与关闭排空 |
+| 存储 | `internal/store/*_test.go` | 迁移/索引、查询计划、分页/搜索/排序、错误与非法数据分支 |
+| 中间件 | `internal/middleware/*_test.go` | request id、访问日志、安全头、请求体上限、可信代理、限流有界化 |
 | 执行器 | `internal/executor/executor_test.go` | FakeClock 驱动，不 sleep |
 | 时钟 | `internal/clock` | `Clock` 接口 + `FakeClock` |
-| 前端 | `docs/manual-test.md` | 手工验收清单 |
+| 前端纯函数 | `web/src/lib/*.test.ts` | Vitest：过滤/排序/搜索/进度/校验/节点汇总 |
+| 前端 E2E | `web/e2e/main-flow.spec.ts` | Playwright：注册→提交→自动完成→节点弹窗 |
+| 手工 | `docs/manual-test.md` | 全链路验收清单 |
 
 - bcrypt 测试成本通过 `BCRYPT_COST=4` 注入。
-- 覆盖率目标：`store`、`scheduler`、`service` ≥ 85%。
+- 覆盖率目标：`store`、`scheduler`、`service` ≥ 85%；跨包去重口径当前为 store 85.0% / service 86.0% / scheduler 96.7% / notifier 87.6%。CI 只报告、不阻断。
 - **`go test -race ./...` 必须通过。**
+- CI 还执行 `gofmt -l`、staticcheck、govulncheck、Docker 构建与 compose 冒烟；终端 E2E 本地执行，不进 PR 门禁。
 - 测试基建：`internal/testutil` 提供临时库、测试 Router、登录辅助，后续任务只读不改。
 - **任务完成定义**：`make check`（build + vet + 全量 test）通过，且本任务新增用例齐全；只跑自己包的测试视为假绿。测试随 `main` 累积，不重写；旧测试因行为变更失败时，在同一 PR 更新并说明原因。详见 `docs/TASKS.md` §4。
 
