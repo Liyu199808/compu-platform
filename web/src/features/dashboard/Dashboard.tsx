@@ -11,7 +11,7 @@ import {
   maxNodeGpus,
   toUserMessage,
 } from '../../lib/tasks'
-import type { Task, TaskAction } from '../../lib/tasks'
+import type { Task, TaskAction, TaskScope } from '../../lib/tasks'
 import { useRealtimeNotifications } from '../../hooks/useRealtimeNotifications'
 import { useAuth } from '../auth/AuthProvider'
 import { KpiCards } from './KpiCards'
@@ -25,10 +25,15 @@ import './dashboard.css'
 export function Dashboard() {
   const { user } = useAuth()
   const { pushToast } = useToast()
+  const isAdmin = user?.role === 'ADMIN'
+  const [scope, setScope] = useState<TaskScope>('all')
+  const dataScope: TaskScope = isAdmin ? scope : 'mine'
+
   const {
     tasks,
     nodes,
     cluster,
+    counts,
     loading,
     refreshing,
     loadError,
@@ -36,12 +41,17 @@ export function Dashboard() {
     lastUpdatedAt,
     refresh,
     applyTaskUpdate,
-  } = useDashboardData()
+  } = useDashboardData(dataScope)
+
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0)
+  const refreshAll = useCallback(() => {
+    refresh()
+    setHistoryRefreshKey((key) => key + 1)
+  }, [refresh])
 
   // T7：SSE 事件触发快照重拉；到达 COMPLETED 时按快照 diff 提醒。
-  useRealtimeNotifications({ tasks, snapshotVersion: lastUpdatedAt, onRefresh: refresh })
+  useRealtimeNotifications({ tasks, snapshotVersion: lastUpdatedAt, onRefresh: refreshAll })
 
-  const isAdmin = user?.role === 'ADMIN'
   const maxGpus = maxNodeGpus(nodes)
 
   const [pendingActions, setPendingActions] = useState<Record<string, TaskAction>>({})
@@ -75,11 +85,11 @@ export function Dashboard() {
         applyTaskUpdate(updated)
         pushToast(action === 'complete' ? '任务已完成' : '任务已取消', 'success')
         if (selectedTaskId === task.id) setDetailRefreshKey((key) => key + 1)
-        refresh()
+        refreshAll()
       } catch (error) {
         if (isAbortError(error) || controller.signal.aborted || isUnauthorizedError(error)) return
         pushToast(toUserMessage(error), 'error')
-        refresh()
+        refreshAll()
         if (selectedTaskId === task.id) {
           if (isTaskGoneError(error)) {
             setSelectedTaskId(null)
@@ -97,7 +107,7 @@ export function Dashboard() {
         })
       }
     },
-    [applyTaskUpdate, pushToast, refresh, selectedTaskId],
+    [applyTaskUpdate, pushToast, refreshAll, selectedTaskId],
   )
 
   const handleOpenTask = useCallback((taskId: string) => {
@@ -121,7 +131,7 @@ export function Dashboard() {
             {lastUpdatedAt === null ? '正在加载…' : `最后更新 ${formatClock(lastUpdatedAt)}`}
           </p>
         </div>
-        <Button variant="secondary" onClick={refresh} loading={refreshing}>
+        <Button variant="secondary" onClick={refreshAll} loading={refreshing}>
           刷新
         </Button>
       </header>
@@ -133,7 +143,7 @@ export function Dashboard() {
       ) : loadError && tasks.length === 0 ? (
         <div className="dash-error" role="alert">
           <p>{loadError}</p>
-          <Button onClick={refresh}>重试</Button>
+          <Button onClick={refreshAll}>重试</Button>
         </div>
       ) : (
         <>
@@ -156,7 +166,7 @@ export function Dashboard() {
             <h3 className="dash-section__title" id="dash-submit-title">
               提交任务
             </h3>
-            <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refresh} />
+            <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refreshAll} />
           </section>
 
           <section className="dash-section" aria-labelledby="dash-tasks-title">
@@ -165,7 +175,11 @@ export function Dashboard() {
             </h3>
             <TaskTable
               tasks={tasks}
+              counts={counts}
               isAdmin={isAdmin}
+              scope={dataScope}
+              onScopeChange={setScope}
+              historyRefreshKey={historyRefreshKey}
               pendingActions={pendingActions}
               onOpenTask={handleOpenTask}
               onAction={handleAction}

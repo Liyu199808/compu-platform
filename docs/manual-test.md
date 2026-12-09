@@ -258,6 +258,31 @@ curl -sS http://127.0.0.1:9090/metrics | grep -E '^cp_'
 
 预期：出现 `cp_http_requests_total`、`cp_queue_depth`、`cp_running_tasks`、`cp_gpu_used` 等指标；`METRICS_ADDR` 为空时没有该监听。
 
+## 13. 任务分页、搜索与排队信息
+
+### 13A. 快照 / 汇总 / 历史
+
+```bash
+curl -s -b alice.txt "$BASE/api/tasks?scope=mine" | python3 -m json.tool
+curl -s -b alice.txt "$BASE/api/tasks/summary?scope=mine"
+curl -s -b alice.txt "$BASE/api/tasks/history?status=ALL&limit=2&offset=0&sort=gpu_count&order=desc"
+curl -s -b alice.txt "$BASE/api/tasks/history?status=COMPLETED&q=train"
+```
+
+预期：快照返回全部进行中 + 最近 100 条终态；summary 的计数与标签页一致；history 返回 `total/limit/offset` 且分页/搜索正确；非法 `status`、`limit` 返回 `400 INVALID_QUERY`。
+
+### 13B. 排队位置与原因
+
+- 占满 `node-a(4)` 与 `node-b(2)` 后，再提交一个 1 卡任务。
+- `GET /api/tasks` 中该任务应带 `queue_position`、`queue_reason`、`queue_shortfall`；前端任务行显示“排队中 · 第 1 位”，进度列显示等待原因。
+- 构造“队头 4 卡被阻塞、后队 2 卡被预留挡住”的场景时，后队 `queue_reason` 应说明为队头保留的节点。
+
+### 13C. 管理员“我的/全部”
+
+- 管理员在任务表右上角切换“我的任务/全部任务”：
+  - 全部：看到所有用户任务与提交人列。
+  - 我的：只看到自己的任务；标签计数同步变化。
+
 ## 附录：curl 辅助命令
 
 `cookies.txt` 是当前用户自己的 cookie jar；不要用它测试越权，越权需要两个不同的 jar。

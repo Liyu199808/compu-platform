@@ -75,6 +75,10 @@ func TestOpenAppliesMigrations(t *testing.T) {
 		"idx_sessions_expires",
 		"idx_tasks_owner_status_created",
 		"idx_tasks_status_created",
+		"idx_tasks_created",
+		"idx_tasks_owner_created",
+		"idx_tasks_terminal_finished",
+		"idx_tasks_owner_terminal_finished",
 		"idx_task_events_task",
 		"idx_idempotency_created",
 	)
@@ -83,16 +87,16 @@ func TestOpenAppliesMigrations(t *testing.T) {
 	if err := db.SQLDB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("查询迁移记录失败：%v", err)
 	}
-	if count != 2 {
-		t.Fatalf("迁移记录数量错误：got=%d, want=2", count)
+	if count != 3 {
+		t.Fatalf("迁移记录数量错误：got=%d, want=3", count)
 	}
 
 	var version int
 	if err := db.SQLDB().QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil {
 		t.Fatalf("查询迁移版本失败：%v", err)
 	}
-	if version != 2 {
-		t.Fatalf("迁移版本错误：got=%d, want=2", version)
+	if version != 3 {
+		t.Fatalf("迁移版本错误：got=%d, want=3", version)
 	}
 }
 
@@ -119,8 +123,8 @@ func TestOpenIsIdempotent(t *testing.T) {
 	if err := db2.SQLDB().QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatalf("查询迁移记录失败：%v", err)
 	}
-	if count != 2 {
-		t.Fatalf("重复迁移产生了多余记录：got=%d, want=2", count)
+	if count != 3 {
+		t.Fatalf("重复迁移产生了多余记录：got=%d, want=3", count)
 	}
 }
 

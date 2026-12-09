@@ -224,6 +224,17 @@ CREATE TABLE tasks (
 );
 CREATE INDEX idx_tasks_owner_status_created ON tasks(owner_id, status, created_at, id);
 CREATE INDEX idx_tasks_status_created ON tasks(status, created_at, id);
+-- 0003：历史分页与“最近终态”快照
+CREATE INDEX idx_tasks_created ON tasks(created_at DESC, id DESC);
+CREATE INDEX idx_tasks_owner_created ON tasks(owner_id, created_at DESC, id DESC);
+CREATE INDEX idx_tasks_terminal_finished
+  ON tasks(COALESCE(finished_at, created_at) DESC, id DESC)
+  WHERE status IN ('COMPLETED','CANCELED');
+CREATE INDEX idx_tasks_owner_terminal_finished
+  ON tasks(owner_id, COALESCE(finished_at, created_at) DESC, id DESC)
+  WHERE status IN ('COMPLETED','CANCELED');
+-- 不建 (node_name,status)：50 万行实测会让运行任务名查询从 30ms 变 70ms，
+-- 节点聚合只快约 10%；planner 已能用现有 status 索引/自动索引。
 
 CREATE TABLE task_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -434,7 +445,9 @@ CSRF：
 | GET | `/api/nodes` | 节点列表；普通用户只见占用数，管理员额外见 `running_tasks` 名称 |
 | GET | `/api/cluster` | 汇总：总量/已用/空闲/排队数/运行数 |
 | POST | `/api/tasks` | `{name, gpu_count, duration_sec?}` → 201；可选 `Idempotency-Key` 头，重放返回 200 |
-| GET | `/api/tasks` | 普通用户仅自己；管理员全部（含 `owner_username`）；支持 `?status=` |
+| GET | `/api/tasks` | 快照：全部 QUEUED/RUNNING + 最近 100 条终态；`?scope=mine\|all`（管理员） |
+| GET | `/api/tasks/history` | 历史分页：`status/q/limit/offset/sort/order/scope` → `{tasks,total,limit,offset}` |
+| GET | `/api/tasks/summary` | 各状态任务数：`{queued,running,completed,canceled,total}`；支持 `scope` |
 | GET | `/api/tasks/{id}` | 单个任务 + `events` 时间线；越权 404 |
 | POST | `/api/tasks/{id}/complete` | 幂等语义见 §4 |
 | POST | `/api/tasks/{id}/cancel` | 幂等语义见 §4 |
@@ -518,7 +531,11 @@ SSE 事件：
 ### 8.2 数据流
 
 - 首次加载 `GET /api/auth/me`；401 → 登录页。
-- 并行拉 `/api/tasks`、`/api/nodes`、`/api/cluster`。
+- 并行拉 `/api/tasks`（快照）、`/api/tasks/summary`、`/api/nodes`、`/api/cluster`。
+- 终态/全部标签按需请求 `/api/tasks/history`；进行中类标签在快照上做客户端过滤与排序。
+- 快照包含全部 active + 最近 100 条终态（按 `finished_at` 选取），保证完成提醒的 diff 不丢。
+- 管理员可切换“我的任务/全部任务”；普通用户始终只看自己。
+- QUEUED 任务附带 `queue_position/queue_reason/queue_reserved_nodes/queue_shortfall`，由调度器同一套 `PlanQueue` 计算。
 - 订阅 `EventSource('/api/events')`（同源自动带 cookie）；收到事件后**重新拉快照**，不做增量合并。
 - 每 10s 轮询兜底，处理 SSE 断线/丢事件。
 - 操作按钮请求期间禁用；失败 Toast 显示后端 `message`；401 统一跳登录。
