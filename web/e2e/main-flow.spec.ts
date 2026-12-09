@@ -34,3 +34,28 @@ test('注册 → 提交任务 → 自动完成 → 节点弹窗', async ({ page 
   await dialog.getByRole('button', { name: '关闭' }).click()
   await expect(dialog).toBeHidden()
 })
+
+test('取消任务需要二次确认', async ({ page }) => {
+  const username = `e2e_cancel_${Date.now().toString(36)}`
+
+  await page.goto('/')
+  await page.locator('.auth__tab', { hasText: '注册' }).click()
+  await page.getByLabel('用户名').fill(username)
+  await page.getByLabel('密码').fill('password123')
+  await page.locator('form').getByRole('button', { name: '注册' }).click()
+  await expect(page.getByRole('heading', { name: '仪表盘' })).toBeVisible()
+
+  await page.getByLabel('任务名称').fill('e2e-cancel')
+  await page.getByLabel('GPU 数量').fill('1')
+  await page.getByRole('button', { name: '提交任务' }).click()
+  await expect(page.getByText('任务已提交')).toBeVisible()
+
+  await page.getByRole('button', { name: '取消任务 e2e-cancel' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('heading', { name: '取消任务' })).toBeVisible()
+  await dialog.getByRole('button', { name: '确认取消' }).click()
+
+  await expect(page.getByText('任务已取消')).toBeVisible()
+  await page.getByRole('tab', { name: /已取消/ }).click()
+  await expect(page.getByRole('cell', { name: 'e2e-cancel' })).toBeVisible({ timeout: 20_000 })
+})

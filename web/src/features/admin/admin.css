@@ -13,6 +13,22 @@
   font-size: 0.88rem;
 }
 
+.admin-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.admin-toolbar .field {
+  flex: 1 1 220px;
+}
+
+.admin-toolbar .admin-summary {
+  margin: 0;
+}
+
 .admin-table-wrap {
   overflow-x: auto;
 }

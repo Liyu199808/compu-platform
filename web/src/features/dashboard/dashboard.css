@@ -450,6 +450,23 @@
   gap: var(--space-2);
 }
 
+.dash-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.dash-confirm-danger.btn {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: #fff;
+}
+
+.dash-confirm-danger.btn:hover {
+  filter: brightness(0.95);
+}
+
 .dash-tabs {
   display: flex;
   flex-wrap: wrap;
