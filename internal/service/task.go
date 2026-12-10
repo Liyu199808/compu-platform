@@ -632,14 +632,14 @@ func queueViewFromDecision(task domain.Task, decision scheduler.Decision) *Queue
 	switch decision.BlockReason {
 	case scheduler.BlockReasonHeadReservation:
 		if len(decision.ReservedNodes) > 0 {
-			view.Reason = fmt.Sprintf("等待队头：%d 卡任务优先，%s 被保留",
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先，%s 被保留",
 				decision.HeadGPUs, strings.Join(decision.ReservedNodes, "、"))
 		} else {
-			view.Reason = fmt.Sprintf("等待队头：%d 卡任务优先", decision.HeadGPUs)
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先", decision.HeadGPUs)
 		}
 	case scheduler.BlockReasonCapacity:
 		available := max(task.GPUCount-decision.Shortfall, 0)
-		view.Reason = fmt.Sprintf("等待空闲 GPU：需要 %d 张，当前最多可用 %d 张", task.GPUCount, available)
+		view.Reason = fmt.Sprintf("等待空闲 GPU：需要 %d张，当前最多可用 %d张", task.GPUCount, available)
 	}
 	return view
 }
