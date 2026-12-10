@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
+import { Dialog } from '../../components/Dialog'
 import { useToast } from '../../components/Toast'
 import { isAbortError } from '../../lib/api'
 import {
@@ -59,6 +60,7 @@ export function Dashboard() {
   const actionControllersRef = useRef(new Map<string, AbortController>())
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
+  const [confirmCancel, setConfirmCancel] = useState<Task | null>(null)
 
   useEffect(() => {
     const controllers = actionControllersRef.current
@@ -68,7 +70,7 @@ export function Dashboard() {
     }
   }, [])
 
-  const handleAction = useCallback(
+  const performAction = useCallback(
     async (task: Task, action: TaskAction) => {
       if (pendingRef.current.has(task.id)) return
       pendingRef.current.add(task.id)
@@ -108,6 +110,18 @@ export function Dashboard() {
       }
     },
     [applyTaskUpdate, pushToast, refreshAll, selectedTaskId],
+  )
+
+  // 取消是终止操作，先确认；完成保持一键，避免高频操作变繁琐。
+  const handleAction = useCallback(
+    (task: Task, action: TaskAction) => {
+      if (action === 'cancel') {
+        setConfirmCancel(task)
+        return
+      }
+      void performAction(task, action)
+    },
+    [performAction],
   )
 
   const handleOpenTask = useCallback((taskId: string) => {
@@ -193,6 +207,31 @@ export function Dashboard() {
         refreshKey={detailRefreshKey}
         onClose={handleCloseDrawer}
       />
+
+      <Dialog
+        open={confirmCancel !== null}
+        title="取消任务"
+        onClose={() => setConfirmCancel(null)}
+      >
+        <p>
+          确定取消任务「{confirmCancel?.name}」吗？取消后无法恢复。
+        </p>
+        <div className="dash-confirm-actions">
+          <Button variant="secondary" onClick={() => setConfirmCancel(null)}>
+            返回
+          </Button>
+          <Button
+            className="dash-confirm-danger"
+            onClick={() => {
+              const task = confirmCancel
+              setConfirmCancel(null)
+              if (task) void performAction(task, 'cancel')
+            }}
+          >
+            确认取消
+          </Button>
+        </div>
+      </Dialog>
     </section>
   )
 }

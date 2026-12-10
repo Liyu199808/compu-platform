@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Badge } from '../../components/Badge'
 import { Dialog } from '../../components/Dialog'
+import { Input } from '../../components/Input'
 import { isAbortError, listUsers } from '../../lib/api'
 import { formatDateTime, toUserMessage } from '../../lib/tasks'
 import type { AdminUser } from '../../types'
@@ -16,6 +17,7 @@ export function AdminUsersDialog({ open, onClose }: AdminUsersDialogProps) {
   const [users, setUsers] = useState<AdminUser[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     if (!open) return
@@ -39,6 +41,15 @@ export function AdminUsersDialog({ open, onClose }: AdminUsersDialogProps) {
     return () => controller.abort()
   }, [open])
 
+  const filtered = useMemo(() => {
+    const trimmed = query.trim().toLowerCase()
+    if (!trimmed) return users
+    return users.filter((user) => {
+      if (user.username.toLowerCase().includes(trimmed)) return true
+      return (user.email ?? '').toLowerCase().includes(trimmed)
+    })
+  }, [users, query])
+
   return (
     <Dialog open={open} title="用户管理（只读）" onClose={onClose}>
       {loading ? (
@@ -53,7 +64,22 @@ export function AdminUsersDialog({ open, onClose }: AdminUsersDialogProps) {
         <p className="admin-state">还没有用户。</p>
       ) : (
         <>
-          <p className="admin-summary">共 {users.length} 位用户</p>
+          <div className="admin-toolbar">
+            <Input
+              id="admin-user-search"
+              label="搜索用户"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="按用户名或邮箱搜索"
+              autoComplete="off"
+            />
+            <p className="admin-summary">
+              {query.trim() ? `匹配 ${filtered.length} / 共 ${users.length} 位` : `共 ${users.length} 位用户`}
+            </p>
+          </div>
+          {filtered.length === 0 ? (
+            <p className="admin-state">没有匹配的用户。</p>
+          ) : (
           <div className="admin-table-wrap">
             <table className="admin-table">
               <caption className="dash-visually-hidden">用户列表</caption>
@@ -67,7 +93,7 @@ export function AdminUsersDialog({ open, onClose }: AdminUsersDialogProps) {
                 </tr>
               </thead>
               <tbody>
-                {users.map((user) => (
+                {filtered.map((user) => (
                   <tr key={user.id}>
                     <td>{user.username}</td>
                     <td>
@@ -85,6 +111,7 @@ export function AdminUsersDialog({ open, onClose }: AdminUsersDialogProps) {
               </tbody>
             </table>
           </div>
+          )}
         </>
       )}
     </Dialog>
