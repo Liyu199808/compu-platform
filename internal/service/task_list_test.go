@@ -1,12 +1,15 @@
 package service_test
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Liyu199808/compu-platform/internal/domain"
 	"github.com/Liyu199808/compu-platform/internal/service"
+	"github.com/Liyu199808/compu-platform/internal/store"
 )
 
 func TestSnapshotIncludesActiveAndQueueInfo(t *testing.T) {
@@ -220,6 +223,110 @@ func TestSummaryCounts(t *testing.T) {
 	}
 	if all.Queued != 1 || all.Running != 1 || all.Completed != 1 || all.Canceled != 1 || all.Total != 4 {
 		t.Fatalf("管理员汇总错误：%+v", all)
+	}
+}
+
+func TestHistoryAcceptsAllFiltersAndSorts(t *testing.T) {
+	env := newTaskEnv(t)
+	alice := env.newUser("alice", domain.RoleUser)
+	env.seedTask(alice, "queued", 1, domain.TaskQueued)
+	env.seedTask(alice, "running", 1, domain.TaskRunning)
+	env.seedTask(alice, "completed", 1, domain.TaskCompleted)
+	env.seedTask(alice, "canceled", 1, domain.TaskCanceled)
+
+	for _, filter := range []string{"", "ALL", "ACTIVE", "QUEUED", "RUNNING", "COMPLETED", "CANCELED"} {
+		if _, err := env.svc.History(env.ctx, alice, service.HistoryQuery{Filter: filter}); err != nil {
+			t.Fatalf("filter %q 应合法：%v", filter, err)
+		}
+	}
+	for _, sort := range []string{"created_at", "gpu_count", "node_name"} {
+		for _, order := range []string{"asc", "desc"} {
+			if _, err := env.svc.History(env.ctx, alice, service.HistoryQuery{
+				Filter: "ALL", Sort: sort, Order: order,
+			}); err != nil {
+				t.Fatalf("sort %q/%q 应合法：%v", sort, order, err)
+			}
+		}
+	}
+
+	admin := env.newUser("root", domain.RoleAdmin)
+	if _, err := env.svc.History(env.ctx, admin, service.HistoryQuery{Scope: "nope"}); err == nil {
+		t.Fatal("非法管理员 scope 应报错")
+	} else {
+		requireDomainCode(t, err, "INVALID_QUERY")
+	}
+}
+
+type statsFailStore struct {
+	*store.DB
+}
+
+func (s *statsFailStore) TaskStatusCounts(context.Context, *string) (map[domain.TaskStatus]int, error) {
+	return nil, errors.New("boom")
+}
+
+func TestSummaryError(t *testing.T) {
+	env := newTaskEnv(t)
+	alice := env.newUser("alice", domain.RoleUser)
+	svc := service.NewTaskService(&statsFailStore{DB: env.db}, env.sched, env.clk)
+	if _, err := svc.Summary(env.ctx, alice, ""); err == nil {
+		t.Fatal("统计失败应返回错误")
+	}
+}
+
+type queueFailStore struct {
+	*store.DB
+	failList   bool
+	failFree   bool
+	failTotals bool
+}
+
+func (s *queueFailStore) ListQueued(ctx context.Context) ([]domain.Task, error) {
+	if s.failList {
+		return nil, errors.New("list failed")
+	}
+	return s.DB.ListQueued(ctx)
+}
+
+func (s *queueFailStore) FreeGPUsByNode(ctx context.Context) (map[string]int, error) {
+	if s.failFree {
+		return nil, errors.New("free failed")
+	}
+	return s.DB.FreeGPUsByNode(ctx)
+}
+
+func (s *queueFailStore) NodeTotalGPUs(ctx context.Context) (map[string]int, error) {
+	if s.failTotals {
+		return nil, errors.New("totals failed")
+	}
+	return s.DB.NodeTotalGPUs(ctx)
+}
+
+func TestSnapshotSurvivesQueueInfoErrors(t *testing.T) {
+	env := newTaskEnv(t)
+	alice := env.newUser("alice", domain.RoleUser)
+	env.mustSubmit(alice, "run-a", 4)
+	env.mustSubmit(alice, "run-b", 2)
+	env.mustSubmit(alice, "queued", 1)
+
+	cases := []queueFailStore{
+		{failList: true},
+		{failFree: true},
+		{failTotals: true},
+	}
+	for _, tc := range cases {
+		stub := tc
+		stub.DB = env.db
+		svc := service.NewTaskService(&stub, env.sched, env.clk)
+		views, err := svc.Snapshot(env.ctx, alice, "")
+		if err != nil {
+			t.Fatalf("队列信息失败不应影响快照：%v", err)
+		}
+		for i := range views {
+			if views[i].Task.Status == domain.TaskQueued && views[i].Queue != nil {
+				t.Fatalf("队列信息失败时不应带 Queue：%+v", views[i].Queue)
+			}
+		}
 	}
 }
 
