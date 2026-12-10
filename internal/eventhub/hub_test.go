@@ -135,6 +135,64 @@ func TestHubConcurrentPublishSubscribeClose(t *testing.T) {
 	hub.CloseAll()
 }
 
+// TestHubCloseSessionClosesOnlyMatchingStream 验证按会话断开：
+// 只关闭同一 sessionKey 的连接，不影响同用户的其他会话。
+func TestHubCloseSessionClosesOnlyMatchingStream(t *testing.T) {
+	hub := NewHub()
+	s1, ok1 := hub.SubscribeSession("alice", domain.RoleUser, "sess-1")
+	s2, ok2 := hub.SubscribeSession("alice", domain.RoleUser, "sess-2")
+	if !ok1 || !ok2 {
+		t.Fatal("同用户的两个会话应都能订阅")
+	}
+	t.Cleanup(s1.Close)
+	t.Cleanup(s2.Close)
+
+	if got := hub.CloseSession("sess-1"); got != 1 {
+		t.Fatalf("CloseSession 断开数 = %d，期望 1", got)
+	}
+
+	select {
+	case _, ok := <-s1.Events():
+		if ok {
+			t.Fatal("sess-1 的连接应已关闭")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sess-1 的通道未被关闭")
+	}
+
+	hub.Publish(NewClusterUpdatedEvent(ClusterUpdatedPayload{Queued: 1}))
+	requireEvent(t, s2, TypeClusterUpdated)
+}
+
+// TestHubPerUserConnectionLimit 验证单用户连接上限，以及释放后可以重新订阅。
+func TestHubPerUserConnectionLimit(t *testing.T) {
+	hub := NewHub()
+	subs := make([]*Subscriber, 0, MaxConnectionsPerUser)
+	for i := range MaxConnectionsPerUser {
+		sub, ok := hub.SubscribeSession("alice", domain.RoleUser, fmt.Sprintf("sess-%d", i))
+		if !ok {
+			t.Fatalf("第 %d 个连接应被允许", i)
+		}
+		subs = append(subs, sub)
+	}
+	t.Cleanup(func() {
+		for _, sub := range subs {
+			sub.Close()
+		}
+	})
+
+	if _, ok := hub.SubscribeSession("alice", domain.RoleUser, "overflow"); ok {
+		t.Fatal("超过 per-user 上限应拒绝")
+	}
+
+	subs[0].Close()
+	again, ok := hub.SubscribeSession("alice", domain.RoleUser, "again")
+	if !ok {
+		t.Fatal("释放一个连接后应允许重新订阅")
+	}
+	t.Cleanup(again.Close)
+}
+
 func requireEvent(t *testing.T, sub *Subscriber, wantType string) {
 	t.Helper()
 	select {

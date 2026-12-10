@@ -236,3 +236,56 @@ func TestRunStopsOnContextCancel(t *testing.T) {
 		t.Fatal("Run 在 ctx 取消之后未退出")
 	}
 }
+
+// TestTickRunsSchedulerReconcile 验证每轮 tick 都会执行一次调度兜底。
+func TestTickRunsSchedulerReconcile(t *testing.T) {
+	fs := &fakeStore{}
+	rec := &recorder{}
+	calls := 0
+	e := New(fs, rec.complete, clock.NewFakeClock(baseTime),
+		WithScheduler(func(context.Context) (int, error) {
+			calls++
+			return 0, nil
+		}))
+
+	if err := e.Tick(context.Background()); err != nil {
+		t.Fatalf("Tick 返回错误：%v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("调度兜底调用次数 = %d，期望 1", calls)
+	}
+}
+
+// TestTickReconcilesEvenWhenDueQueryFails 验证两个子系统互不拖死：
+// 查询到期任务失败时，调度兜底仍要执行。
+func TestTickReconcilesEvenWhenDueQueryFails(t *testing.T) {
+	fs := &fakeStore{err: errors.New("查询失败")}
+	rec := &recorder{}
+	calls := 0
+	e := New(fs, rec.complete, clock.NewFakeClock(baseTime),
+		WithScheduler(func(context.Context) (int, error) {
+			calls++
+			return 0, nil
+		}))
+
+	if err := e.Tick(context.Background()); err == nil {
+		t.Fatal("期望 Tick 返回到期查询错误，实际为 nil")
+	}
+	if calls != 1 {
+		t.Fatalf("到期查询失败时仍应执行调度兜底：calls=%d want=1", calls)
+	}
+}
+
+// TestTickAggregatesSchedulerError 验证调度兜底失败会与完成错误一起返回。
+func TestTickAggregatesSchedulerError(t *testing.T) {
+	fs := &fakeStore{}
+	rec := &recorder{}
+	e := New(fs, rec.complete, clock.NewFakeClock(baseTime),
+		WithScheduler(func(context.Context) (int, error) {
+			return 0, errors.New("调度失败")
+		}))
+
+	if err := e.Tick(context.Background()); err == nil {
+		t.Fatal("期望 Tick 返回调度错误，实际为 nil")
+	}
+}

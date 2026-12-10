@@ -204,6 +204,11 @@ func (s *sseStream) waitConnected(t *testing.T) {
 			t.Fatalf("等待 SSE connected 标记失败：%v", err)
 		}
 		if strings.TrimSpace(line) == ": connected" {
+			// 消费帧尾空行，保证后续读取从事件边界开始；
+			// 否则关闭连接的断言会先读到这个空行。
+			if _, err := s.reader.ReadString('\n'); err != nil {
+				t.Fatalf("消费 connected 帧尾失败：%v", err)
+			}
 			return
 		}
 	}
@@ -326,4 +331,45 @@ func TestEventsReceivesTaskCompletion(t *testing.T) {
 
 	env.completeTask(aliceClient, taskID)
 	stream.waitForTaskEvent(t, taskID, string(domain.TaskCompleted))
+}
+
+// TestEventsClosedOnLogout 验证服务端强制下线：
+// 登出后该 session 的 SSE 必须立即断开，避免“REST 已 401、SSE 仍在推”。
+func TestEventsClosedOnLogout(t *testing.T) {
+	env := newSSETestEnv(t)
+
+	client := env.newClient()
+	env.register(client, "alice", "")
+	stream := env.subscribe(client)
+
+	req, err := http.NewRequest(http.MethodPost, env.srv.URL+"/api/auth/logout", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatalf("构造登出请求失败：%v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("登出失败：%v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("登出状态码 = %d，期望 204", resp.StatusCode)
+	}
+
+	// handler 返回后连接应关闭；读操作会在超时前得到 EOF/错误。
+	done := make(chan error, 1)
+	go func() {
+		_, readErr := stream.reader.ReadString('\n')
+		done <- readErr
+	}()
+
+	select {
+	case readErr := <-done:
+		if readErr == nil {
+			t.Fatal("登出后 SSE 应已关闭，但仍在返回数据")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("登出后 SSE 未在 2s 内关闭")
+	}
 }

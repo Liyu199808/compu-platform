@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 
 	"github.com/Liyu199808/compu-platform/internal/domain"
 
@@ -57,6 +59,14 @@ func CurrentUser(c *gin.Context) (*domain.User, bool) {
 		return nil, false
 	}
 	return user, true
+}
+
+// SessionTokenHash 返回会话 token 的 SHA-256 十六进制。
+// 必须与 service.AuthService 内部的 token 哈希保持一致；
+// 用于按会话关闭 SSE（登出/强制下线）而不影响该用户的其他会话。
+func SessionTokenHash(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
 }
 
 // RequireAdmin 要求当前用户是管理员；需挂在 RequireAuth 之后。

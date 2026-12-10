@@ -8,6 +8,7 @@ import (
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/config"
 	"github.com/Liyu199808/compu-platform/internal/domain"
+	"github.com/Liyu199808/compu-platform/internal/eventhub"
 	"github.com/Liyu199808/compu-platform/internal/middleware"
 	"github.com/Liyu199808/compu-platform/internal/service"
 
@@ -31,7 +32,7 @@ func RegisterAuthRoutes(rg *gin.RouterGroup, deps *Deps) {
 	}
 
 	svc := service.NewAuthService(deps.Store, cfg, clk)
-	handler := &authHandler{svc: svc, cfg: cfg}
+	handler := &authHandler{svc: svc, cfg: cfg, events: deps.Events}
 	csrf := middleware.CSRFGuard(cfg.PublicOrigin)
 	requireAuth := middleware.RequireAuth(svc)
 
@@ -48,8 +49,9 @@ func RegisterAuthRoutes(rg *gin.RouterGroup, deps *Deps) {
 }
 
 type authHandler struct {
-	svc *service.AuthService
-	cfg *config.Config
+	svc    *service.AuthService
+	cfg    *config.Config
+	events *eventhub.Hub
 }
 
 type authRegisterRequest struct {
@@ -182,6 +184,13 @@ func (h *authHandler) login(c *gin.Context) {
 func (h *authHandler) logout(c *gin.Context) {
 	rawToken, _ := c.Cookie(middleware.SessionCookieName)
 	err := h.svc.Logout(c.Request.Context(), rawToken)
+
+	// 服务端强制下线：立即断开该 session 已建立的 SSE 连接，
+	// 不影响同一用户在其他设备/会话上的连接。
+	if h.events != nil && rawToken != "" {
+		h.events.CloseSession(middleware.SessionTokenHash(rawToken))
+	}
+
 	middleware.ClearSessionCookie(c, h.cfg.CookieSecure)
 	if err != nil {
 		middleware.WriteError(c, err)
