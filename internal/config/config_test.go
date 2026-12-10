@@ -19,6 +19,8 @@ var envKeys = []string{
 	"BCRYPT_COST",
 	"PUBLIC_ORIGIN",
 	"TRUSTED_PROXIES",
+	"LOG_FORMAT",
+	"METRICS_ADDR",
 	"SMTP_HOST",
 	"SMTP_PORT",
 	"SMTP_TLS",
@@ -74,6 +76,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if len(cfg.TrustedProxies) != 0 {
 		t.Fatalf("TRUSTED_PROXIES 默认值应为空：%v", cfg.TrustedProxies)
+	}
+	if cfg.LogFormat != "json" {
+		t.Fatalf("LOG_FORMAT 默认值错误：got=%q", cfg.LogFormat)
+	}
+	if cfg.MetricsAddr != "" {
+		t.Fatalf("METRICS_ADDR 默认值应为空：%q", cfg.MetricsAddr)
 	}
 }
 
@@ -178,6 +186,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"BCRYPT_COST", "3"},
 		{"BCRYPT_COST", "32"},
 		{"COOKIE_SECURE", "maybe"},
+		{"LOG_FORMAT", "xml"},
 		{"SMTP_PORT", "0"},
 	}
 	for _, tc := range cases {
@@ -196,6 +205,8 @@ func TestLoadOptionalValues(t *testing.T) {
 	t.Setenv("ADMIN_INVITE_CODE", "secret")
 	t.Setenv("PUBLIC_ORIGIN", "https://example.com")
 	t.Setenv("COOKIE_SECURE", "true")
+	t.Setenv("LOG_FORMAT", "text")
+	t.Setenv("METRICS_ADDR", "127.0.0.1:9090")
 	t.Setenv("SMTP_HOST", "log")
 	t.Setenv("SMTP_PORT", "2525")
 	t.Setenv("SMTP_USERNAME", "mailer")
@@ -214,6 +225,12 @@ func TestLoadOptionalValues(t *testing.T) {
 	}
 	if !cfg.CookieSecure {
 		t.Fatal("COOKIE_SECURE 应为 true")
+	}
+	if cfg.LogFormat != "text" {
+		t.Fatalf("LOG_FORMAT 错误：%q", cfg.LogFormat)
+	}
+	if cfg.MetricsAddr != "127.0.0.1:9090" {
+		t.Fatalf("METRICS_ADDR 错误：%q", cfg.MetricsAddr)
 	}
 	if cfg.SMTP.Host != "log" || cfg.SMTP.Port != 2525 {
 		t.Fatalf("SMTP 配置错误：%+v", cfg.SMTP)

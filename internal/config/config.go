@@ -35,7 +35,11 @@ type Config struct {
 	// TrustedProxies 是允许提供 X-Forwarded-For 的反向代理网段。
 	// 为空表示不信任任何代理，只使用 TCP 对端地址。
 	TrustedProxies []netip.Prefix
-	SMTP           SMTPConfig
+	// LogFormat 是日志输出格式：json（默认）或 text。
+	LogFormat string
+	// MetricsAddr 是 Prometheus 指标监听地址；为空表示关闭。
+	MetricsAddr string
+	SMTP        SMTPConfig
 }
 
 // Load 从环境变量读取配置并校验；未设置的变量使用默认值。
@@ -92,6 +96,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	logFormat, err := logFormatEnv("LOG_FORMAT", "json")
+	if err != nil {
+		return nil, err
+	}
+
 	return &Config{
 		Port:            port,
 		DBPath:          stringEnv("DB_PATH", "data/platform.db"),
@@ -102,6 +111,8 @@ func Load() (*Config, error) {
 		BcryptCost:      bcryptCost,
 		PublicOrigin:    os.Getenv("PUBLIC_ORIGIN"),
 		TrustedProxies:  trustedProxies,
+		LogFormat:       logFormat,
+		MetricsAddr:     strings.TrimSpace(os.Getenv("METRICS_ADDR")),
 		SMTP: SMTPConfig{
 			Host:     os.Getenv("SMTP_HOST"),
 			Port:     smtpPort,
@@ -111,6 +122,19 @@ func Load() (*Config, error) {
 			From:     os.Getenv("SMTP_FROM"),
 		},
 	}, nil
+}
+
+// logFormatEnv 读取并校验 LOG_FORMAT；空值使用默认 json。
+func logFormatEnv(key, fallback string) (string, error) {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if raw == "" {
+		return fallback, nil
+	}
+	switch raw {
+	case "json", "text":
+		return raw, nil
+	}
+	return "", fmt.Errorf("%s 必须是 json 或 text，当前为 %q", key, raw)
 }
 
 // smtpTLSEnv 读取并校验 SMTP_TLS；空值使用 auto。

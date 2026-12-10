@@ -3,7 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -11,6 +11,7 @@ import (
 	"github.com/Liyu199808/compu-platform/internal/config"
 	"github.com/Liyu199808/compu-platform/internal/domain"
 	"github.com/Liyu199808/compu-platform/internal/eventhub"
+	"github.com/Liyu199808/compu-platform/internal/metrics"
 	"github.com/Liyu199808/compu-platform/internal/middleware"
 	"github.com/Liyu199808/compu-platform/internal/service"
 
@@ -48,16 +49,19 @@ func RegisterEventRoutes(rg *gin.RouterGroup, deps *Deps) {
 		hub = eventhub.NewHub()
 	}
 
-	rg.GET("/events", middleware.RequireAuth(authSvc), sseHandler(hub))
+	rg.GET("/events", middleware.RequireAuth(authSvc), sseHandler(hub, deps.Metrics))
 }
 
-func sseHandler(hub *eventhub.Hub) gin.HandlerFunc {
+func sseHandler(hub *eventhub.Hub, m *metrics.Metrics) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, ok := middleware.CurrentUser(c)
 		if !ok || user == nil {
 			middleware.WriteError(c, domain.ErrUnauthorized)
 			return
 		}
+
+		m.SSEConnection(1)
+		defer m.SSEConnection(-1)
 
 		sub := hub.Subscribe(user.ID, user.Role)
 		defer sub.Close()
@@ -87,7 +91,7 @@ func sseHandler(hub *eventhub.Hub) gin.HandlerFunc {
 				}
 				frame, err := encodeSSEEvent(ev)
 				if err != nil {
-					log.Printf("序列化 SSE 事件失败：type=%s err=%v", ev.Type, err)
+					slog.Error("序列化 SSE 事件失败", "event_type", ev.Type, "error", err)
 					continue
 				}
 				if err := writeSSE(c.Writer, frame); err != nil {

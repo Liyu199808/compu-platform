@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/domain"
+	"github.com/Liyu199808/compu-platform/internal/metrics"
 	"github.com/Liyu199808/compu-platform/internal/store"
 
 	"github.com/google/uuid"
@@ -48,17 +49,32 @@ type Scheduler interface {
 
 // TaskService 编排任务提交、状态转移、权限判断与查询。
 type TaskService struct {
-	store TaskStore
-	sched Scheduler
-	clk   clock.Clock
+	store   TaskStore
+	sched   Scheduler
+	clk     clock.Clock
+	metrics *metrics.Metrics
+}
+
+// TaskServiceOption 用于可选依赖注入。
+type TaskServiceOption func(*TaskService)
+
+// WithTaskMetrics 注入指标采集；nil 时全部为空操作。
+func WithTaskMetrics(m *metrics.Metrics) TaskServiceOption {
+	return func(s *TaskService) {
+		s.metrics = m
+	}
 }
 
 // NewTaskService 构造任务服务；sched 可为 nil（仅查询场景）。
-func NewTaskService(store TaskStore, sched Scheduler, clk clock.Clock) *TaskService {
+func NewTaskService(store TaskStore, sched Scheduler, clk clock.Clock, opts ...TaskServiceOption) *TaskService {
 	if clk == nil {
 		clk = clock.NewRealClock()
 	}
-	return &TaskService{store: store, sched: sched, clk: clk}
+	svc := &TaskService{store: store, sched: sched, clk: clk}
+	for _, opt := range opts {
+		opt(svc)
+	}
+	return svc
 }
 
 // SubmitInput 是提交任务的业务输入。
@@ -168,6 +184,7 @@ func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.U
 		if err := s.store.CreateTask(ctx, task, event); err != nil {
 			return nil, false, fmt.Errorf("创建任务失败：%w", err)
 		}
+		s.metrics.TaskSubmitted()
 		s.runScheduler(ctx)
 		view, err := s.taskView(ctx, task.ID)
 		return view, false, err
@@ -183,6 +200,7 @@ func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.U
 		return nil, res.Replayed, err
 	}
 	if !res.Replayed {
+		s.metrics.TaskSubmitted()
 		s.runScheduler(ctx)
 	}
 	return view, res.Replayed, nil
@@ -241,6 +259,7 @@ func (s *TaskService) CompleteSystem(ctx context.Context, taskID string) error {
 			return fmt.Errorf("系统完成任务失败：%w", err)
 		}
 		if applied {
+			s.metrics.TaskCompleted()
 			s.runScheduler(ctx)
 			return nil
 		}
@@ -289,6 +308,7 @@ func (s *TaskService) FailSystem(ctx context.Context, taskID, reason string) err
 			return fmt.Errorf("系统失败回写任务失败：%w", err)
 		}
 		if applied {
+			s.metrics.TaskFailed()
 			s.runScheduler(ctx)
 			return nil
 		}
@@ -443,6 +463,11 @@ func (s *TaskService) userTransition(ctx context.Context, actor *domain.User, ta
 				continue
 			}
 
+			if op == opComplete {
+				s.metrics.TaskCompleted()
+			} else {
+				s.metrics.TaskCanceled()
+			}
 			s.runScheduler(ctx)
 			return s.taskView(ctx, taskID)
 		}
@@ -463,9 +488,12 @@ func (s *TaskService) runScheduler(ctx context.Context) {
 	if s.sched == nil {
 		return
 	}
-	if _, err := s.sched.RunOnce(ctx); err != nil {
+	start := time.Now()
+	_, err := s.sched.RunOnce(ctx)
+	s.metrics.ObserveScheduler(time.Since(start))
+	if err != nil {
 		// 业务写入已经成功；调度失败不应让客户端误以为提交失败。
-		log.Printf("调度器执行失败：%v", err)
+		slog.Error("调度器执行失败", "error", err)
 	}
 }
 
