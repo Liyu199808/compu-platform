@@ -6,7 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -48,7 +48,7 @@ func newSSETestEnv(t *testing.T) *sseTestEnv {
 		AdminInviteCode: taskTestAdminInvite,
 	}
 	hub := eventhub.NewHub()
-	completionNotifier := notifier.NewCompositeNotifier(hub, nil, log.New(io.Discard, "", 0))
+	completionNotifier := notifier.NewCompositeNotifier(hub, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	clk := clock.NewFakeClock(taskTestClockStart)
 
 	srv, _ := testutil.NewTestRouter(t, &api.Deps{

@@ -67,6 +67,8 @@ Compose 会自动读取 `deploy/.env` 做变量插值；Shell 中已导出的同
 | `BCRYPT_COST` | `12` | bcrypt 成本，测试可用 `4` |
 | `PUBLIC_ORIGIN` | 空 | 反向代理/跨源部署时填完整 Origin；同源访问留空 |
 | `TRUSTED_PROXIES` | 空 | 可信代理网段（逗号分隔 CIDR）；只有来自这些地址的请求才读取 `X-Forwarded-For` |
+| `LOG_FORMAT` | `json` | 日志格式：`json` 或 `text` |
+| `METRICS_ADDR` | 空 | Prometheus 指标监听地址；空 = 关闭。容器内可设 `:9090` |
 | `SMTP_HOST` | 空 | 空 = 关闭邮件；`log` = 写入服务端日志；其他 = SMTP 主机 |
 | `SMTP_PORT` | `587` | SMTP 端口；587 通常 STARTTLS，465 通常隐式 TLS |
 | `SMTP_TLS` | `auto` | `auto` / `starttls` / `implicit` / `none`；`auto` 时 465 用 implicit，其他端口用 starttls |
@@ -91,6 +93,25 @@ SMTP_HOST=log
 用户在顶栏“账户”里设置自己的邮箱并开启邮件通知；邮件只发给任务创建者本人。
 管理员可通过“管理”按钮只读查看所有人的邮箱。
 发送失败只记日志，不影响任务与 API 响应；修改 `.env` 后需 `docker compose up -d --force-recreate app`。
+
+## 日志与指标
+
+- 默认输出 JSON 结构化日志；本地想看可读文本时设 `LOG_FORMAT=text`。
+- 每个响应带 `X-Request-ID`；访问日志包含 `request_id/method/route/status/latency_ms/user_id/client_ip`，4xx/5xx 还带 `error_code`。
+- 指标默认关闭。需要在容器内开启时：
+
+```dotenv
+METRICS_ADDR=:9090
+```
+
+```bash
+docker compose up -d --force-recreate app
+docker compose exec app wget -qO- http://127.0.0.1:9090/metrics | head
+```
+
+同 compose 网络的 Prometheus 可直接抓取 `app:9090`。若要从宿主机抓取，在 compose override 中只把端口发布到环回：`127.0.0.1:9090:9090`，不要把指标端口暴露到公网。
+
+指标包括：HTTP 请求数/耗时/并发、提交/完成/取消/失败任务数、队列深度、运行任务数、GPU 已用/总量、调度耗时、邮件入队/发送/丢弃、SSE 连接数。
 
 ## 数据持久化与备份
 

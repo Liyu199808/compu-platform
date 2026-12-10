@@ -79,6 +79,53 @@ func TestUnknownAPIRouteIsJSON404(t *testing.T) {
 	}
 }
 
+func TestRequestIDHeaderAndErrorBody(t *testing.T) {
+	deps := newDeps(t)
+	srv, client := testutil.NewTestRouter(t, deps)
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/api/does-not-exist", nil)
+	if err != nil {
+		t.Fatalf("构造请求失败：%v", err)
+	}
+	req.Header.Set("X-Request-ID", "trace-abc123")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败：%v", err)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("读取响应失败：%v", err)
+	}
+	if got := resp.Header.Get("X-Request-ID"); got != "trace-abc123" {
+		t.Fatalf("响应头 request id 错误：%q", got)
+	}
+	if !strings.Contains(string(raw), `"request_id":"trace-abc123"`) {
+		t.Fatalf("404 错误体缺少 request_id：%q", raw)
+	}
+
+	req, err = http.NewRequest(http.MethodGet, srv.URL+"/api/auth/me", nil)
+	if err != nil {
+		t.Fatalf("构造请求失败：%v", err)
+	}
+	req.Header.Set("X-Request-ID", "trace-abc123")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败：%v", err)
+	}
+	raw, err = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("读取响应失败：%v", err)
+	}
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("未登录应返回 401：got=%d", resp.StatusCode)
+	}
+	if !strings.Contains(string(raw), `"request_id":"trace-abc123"`) {
+		t.Fatalf("401 错误体缺少 request_id：%q", raw)
+	}
+}
+
 func TestRequestBodyLimit(t *testing.T) {
 	deps := newDeps(t)
 	srv, client := testutil.NewTestRouter(t, deps)

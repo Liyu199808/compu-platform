@@ -5,6 +5,7 @@ import {
   formatDateTime,
   formatDuration,
   isTerminal,
+  queuePositionText,
   statusTone,
   taskProgress,
   taskRuntimeSeconds,
@@ -31,7 +32,8 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
   if (task.status === 'RUNNING') {
     runtimeText = runtime === null ? '—' : `已运行 ${formatDuration(runtime)}`
   } else if (task.status === 'QUEUED') {
-    runtimeText = '排队中'
+    const position = queuePositionText(task)
+    runtimeText = position ? `排队中 · ${position}` : '排队中'
   } else {
     runtimeText = formatDuration(runtime)
   }
@@ -77,15 +79,19 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
             label={`${task.name} 进度`}
             showText
           />
-          {note && <span className="dash-progress-note">{note}</span>}
+          {note && (
+            <span className="dash-progress-note" title={task.queue_reason ?? undefined}>
+              {note}
+            </span>
+          )}
         </div>
       </td>
       <td>
         <div className="dash-actions">
           {canComplete(task.status) && (
             <Button
-              variant="primary"
-              className="dash-btn-sm"
+              variant="ghost"
+              className="dash-btn-sm dash-action dash-action--complete"
               loading={pendingAction === 'complete'}
               disabled={busy}
               onClick={() => onAction(task, 'complete')}
@@ -96,8 +102,8 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
           )}
           {canCancel(task.status) && (
             <Button
-              variant="secondary"
-              className="dash-btn-sm"
+              variant="ghost"
+              className="dash-btn-sm dash-action dash-action--cancel"
               loading={pendingAction === 'cancel'}
               disabled={busy}
               onClick={() => onAction(task, 'cancel')}
@@ -114,8 +120,8 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
 }
 
 function progressNote(task: Task, progress: number | null): string | null {
+  if (task.status === 'QUEUED') return task.queue_reason ?? '等待调度'
   if (progress === null) return null
-  if (task.status === 'QUEUED') return '等待调度'
   if (task.status === 'RUNNING' && progress >= 1) return '等待完成'
   return null
 }

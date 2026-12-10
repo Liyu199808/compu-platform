@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -323,6 +324,229 @@ func (s *DB) ListAllTasks(ctx context.Context, status *domain.TaskStatus) ([]Tas
 		return nil, fmt.Errorf("遍历全部任务失败：%w", err)
 	}
 	return tasks, nil
+}
+
+// TaskSort 是历史列表允许的排序字段白名单。
+type TaskSort string
+
+const (
+	TaskSortCreatedAt TaskSort = "created_at"
+	TaskSortGPUCount  TaskSort = "gpu_count"
+	TaskSortNodeName  TaskSort = "node_name"
+)
+
+// TaskPageQuery 是历史任务分页查询。
+type TaskPageQuery struct {
+	OwnerID     *string
+	Statuses    []domain.TaskStatus
+	Search      string
+	SearchOwner bool
+	Limit       int
+	Offset      int
+	Sort        TaskSort
+	Descending  bool
+}
+
+// ListTasksSnapshot 返回快照：全部 QUEUED/RUNNING + 最近 recent 条终态任务。
+// 终态按 COALESCE(finished_at, created_at) 选取，保证刚完成的旧任务仍进入快照，
+// 前端“上次非 COMPLETED → 本次 COMPLETED”的提醒不会因 created_at 太旧而漏掉。
+func (s *DB) ListTasksSnapshot(ctx context.Context, ownerID *string, recent int) ([]TaskWithOwner, error) {
+	if recent <= 0 {
+		recent = 100
+	}
+
+	activeWhere := ` WHERE t.status IN ('QUEUED','RUNNING')`
+	activeArgs := make([]any, 0, 1)
+	if ownerID != nil {
+		activeWhere += ` AND t.owner_id = ?`
+		activeArgs = append(activeArgs, *ownerID)
+	}
+
+	active, err := s.listTasksWithOwner(ctx,
+		`SELECT `+taskColumnsQualified+`, u.username
+		 FROM tasks t JOIN users u ON u.id = t.owner_id`+activeWhere+
+			` ORDER BY t.created_at DESC, t.id DESC`,
+		activeArgs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询进行中任务失败：%w", err)
+	}
+
+	terminalWhere := ` WHERE t.status IN ('COMPLETED','CANCELED')`
+	terminalArgs := make([]any, 0, 2)
+	if ownerID != nil {
+		terminalWhere += ` AND t.owner_id = ?`
+		terminalArgs = append(terminalArgs, *ownerID)
+	}
+	terminalArgs = append(terminalArgs, recent)
+
+	terminal, err := s.listTasksWithOwner(ctx,
+		`SELECT `+taskColumnsQualified+`, u.username
+		 FROM tasks t JOIN users u ON u.id = t.owner_id`+terminalWhere+
+			` ORDER BY COALESCE(t.finished_at, t.created_at) DESC, t.id DESC LIMIT ?`,
+		terminalArgs...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("查询最近完成/取消任务失败：%w", err)
+	}
+
+	tasks := append(active, terminal...)
+	sort.SliceStable(tasks, func(i, j int) bool {
+		if !tasks[i].Task.CreatedAt.Equal(tasks[j].Task.CreatedAt) {
+			return tasks[i].Task.CreatedAt.After(tasks[j].Task.CreatedAt)
+		}
+		return tasks[i].Task.ID > tasks[j].Task.ID
+	})
+	return tasks, nil
+}
+
+// ListTasksPage 返回历史任务分页与总数。
+func (s *DB) ListTasksPage(ctx context.Context, query TaskPageQuery) ([]TaskWithOwner, int, error) {
+	if query.Limit <= 0 {
+		query.Limit = 50
+	}
+	if query.Offset < 0 {
+		query.Offset = 0
+	}
+
+	where, args := taskPageWhere(query)
+
+	var total int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM tasks t JOIN users u ON u.id = t.owner_id`+where,
+		args...,
+	).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("统计历史任务失败：%w", err)
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+taskColumnsQualified+`, u.username
+		 FROM tasks t JOIN users u ON u.id = t.owner_id`+where+
+			` ORDER BY `+taskPageOrder(query)+` LIMIT ? OFFSET ?`,
+		append(args, query.Limit, query.Offset)...,
+	)
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询历史任务失败：%w", err)
+	}
+	defer rows.Close()
+
+	tasks := make([]TaskWithOwner, 0, query.Limit)
+	for rows.Next() {
+		var ownerUsername string
+		task, err := scanTask(rows, &ownerUsername)
+		if err != nil {
+			return nil, 0, fmt.Errorf("读取历史任务失败：%w", err)
+		}
+		tasks = append(tasks, TaskWithOwner{Task: task, OwnerUsername: ownerUsername})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("遍历历史任务失败：%w", err)
+	}
+	return tasks, total, nil
+}
+
+// TaskStatusCounts 返回各状态任务数；ownerID 为 nil 时统计全量。
+func (s *DB) TaskStatusCounts(ctx context.Context, ownerID *string) (map[domain.TaskStatus]int, error) {
+	query := `SELECT status, COUNT(*) FROM tasks`
+	args := make([]any, 0, 1)
+	if ownerID != nil {
+		query += ` WHERE owner_id = ?`
+		args = append(args, *ownerID)
+	}
+	query += ` GROUP BY status`
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("统计任务状态失败：%w", err)
+	}
+	defer rows.Close()
+
+	counts := make(map[domain.TaskStatus]int)
+	for rows.Next() {
+		var status string
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, fmt.Errorf("读取任务状态统计失败：%w", err)
+		}
+		counts[domain.TaskStatus(status)] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历任务状态统计失败：%w", err)
+	}
+	return counts, nil
+}
+
+func (s *DB) listTasksWithOwner(ctx context.Context, query string, args ...any) ([]TaskWithOwner, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	tasks := make([]TaskWithOwner, 0)
+	for rows.Next() {
+		var ownerUsername string
+		task, err := scanTask(rows, &ownerUsername)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, TaskWithOwner{Task: task, OwnerUsername: ownerUsername})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tasks, nil
+}
+
+func taskPageWhere(query TaskPageQuery) (string, []any) {
+	clauses := make([]string, 0, 3)
+	args := make([]any, 0, 4)
+
+	if query.OwnerID != nil {
+		clauses = append(clauses, "t.owner_id = ?")
+		args = append(args, *query.OwnerID)
+	}
+	if len(query.Statuses) > 0 {
+		placeholders := make([]string, 0, len(query.Statuses))
+		for _, status := range query.Statuses {
+			placeholders = append(placeholders, "?")
+			args = append(args, string(status))
+		}
+		clauses = append(clauses, "t.status IN ("+strings.Join(placeholders, ", ")+")")
+	}
+	if query.Search != "" {
+		pattern := "%" + escapeLike(query.Search) + "%"
+		if query.SearchOwner {
+			clauses = append(clauses, `(t.name LIKE ? ESCAPE '\' OR u.username LIKE ? ESCAPE '\')`)
+			args = append(args, pattern, pattern)
+		} else {
+			clauses = append(clauses, `t.name LIKE ? ESCAPE '\'`)
+			args = append(args, pattern)
+		}
+	}
+	if len(clauses) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func taskPageOrder(query TaskPageQuery) string {
+	direction := "DESC"
+	if !query.Descending {
+		direction = "ASC"
+	}
+	switch query.Sort {
+	case TaskSortGPUCount:
+		return "t.gpu_count " + direction + ", t.created_at DESC, t.id DESC"
+	case TaskSortNodeName:
+		return "COALESCE(t.node_name, '') " + direction + ", t.created_at DESC, t.id DESC"
+	default:
+		return "t.created_at " + direction + ", t.id " + direction
+	}
+}
+
+func escapeLike(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
 
 // ListQueued 返回所有排队任务，按 (created_at, id) 升序，供调度器使用。

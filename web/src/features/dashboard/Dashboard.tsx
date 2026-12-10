@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
+import { Dialog } from '../../components/Dialog'
 import { useToast } from '../../components/Toast'
 import { isAbortError } from '../../lib/api'
 import {
@@ -11,7 +12,7 @@ import {
   maxNodeGpus,
   toUserMessage,
 } from '../../lib/tasks'
-import type { Task, TaskAction } from '../../lib/tasks'
+import type { Task, TaskAction, TaskScope } from '../../lib/tasks'
 import { useRealtimeNotifications } from '../../hooks/useRealtimeNotifications'
 import { useAuth } from '../auth/AuthProvider'
 import { KpiCards } from './KpiCards'
@@ -25,10 +26,15 @@ import './dashboard.css'
 export function Dashboard() {
   const { user } = useAuth()
   const { pushToast } = useToast()
+  const isAdmin = user?.role === 'ADMIN'
+  const [scope, setScope] = useState<TaskScope>('all')
+  const dataScope: TaskScope = isAdmin ? scope : 'mine'
+
   const {
     tasks,
     nodes,
     cluster,
+    counts,
     loading,
     refreshing,
     loadError,
@@ -36,12 +42,17 @@ export function Dashboard() {
     lastUpdatedAt,
     refresh,
     applyTaskUpdate,
-  } = useDashboardData()
+  } = useDashboardData(dataScope)
+
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0)
+  const refreshAll = useCallback(() => {
+    refresh()
+    setHistoryRefreshKey((key) => key + 1)
+  }, [refresh])
 
   // T7：SSE 事件触发快照重拉；到达 COMPLETED 时按快照 diff 提醒。
-  useRealtimeNotifications({ tasks, snapshotVersion: lastUpdatedAt, onRefresh: refresh })
+  useRealtimeNotifications({ tasks, snapshotVersion: lastUpdatedAt, onRefresh: refreshAll })
 
-  const isAdmin = user?.role === 'ADMIN'
   const maxGpus = maxNodeGpus(nodes)
 
   const [pendingActions, setPendingActions] = useState<Record<string, TaskAction>>({})
@@ -49,6 +60,7 @@ export function Dashboard() {
   const actionControllersRef = useRef(new Map<string, AbortController>())
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
+  const [confirmCancel, setConfirmCancel] = useState<Task | null>(null)
 
   useEffect(() => {
     const controllers = actionControllersRef.current
@@ -58,7 +70,7 @@ export function Dashboard() {
     }
   }, [])
 
-  const handleAction = useCallback(
+  const performAction = useCallback(
     async (task: Task, action: TaskAction) => {
       if (pendingRef.current.has(task.id)) return
       pendingRef.current.add(task.id)
@@ -75,11 +87,11 @@ export function Dashboard() {
         applyTaskUpdate(updated)
         pushToast(action === 'complete' ? '任务已完成' : '任务已取消', 'success')
         if (selectedTaskId === task.id) setDetailRefreshKey((key) => key + 1)
-        refresh()
+        refreshAll()
       } catch (error) {
         if (isAbortError(error) || controller.signal.aborted || isUnauthorizedError(error)) return
         pushToast(toUserMessage(error), 'error')
-        refresh()
+        refreshAll()
         if (selectedTaskId === task.id) {
           if (isTaskGoneError(error)) {
             setSelectedTaskId(null)
@@ -97,7 +109,19 @@ export function Dashboard() {
         })
       }
     },
-    [applyTaskUpdate, pushToast, refresh, selectedTaskId],
+    [applyTaskUpdate, pushToast, refreshAll, selectedTaskId],
+  )
+
+  // 取消是终止操作，先确认；完成保持一键，避免高频操作变繁琐。
+  const handleAction = useCallback(
+    (task: Task, action: TaskAction) => {
+      if (action === 'cancel') {
+        setConfirmCancel(task)
+        return
+      }
+      void performAction(task, action)
+    },
+    [performAction],
   )
 
   const handleOpenTask = useCallback((taskId: string) => {
@@ -114,14 +138,16 @@ export function Dashboard() {
     <section className="dashboard" aria-labelledby="dashboard-title">
       <header className="dash-header">
         <div>
-          <h2 className="panel__title" id="dashboard-title">
+          <p className="dash-eyebrow">Dashboard</p>
+          <h2 className="dash-title" id="dashboard-title">
             仪表盘
           </h2>
           <p className="dash-muted">
+            集群状态、排队与任务生命周期 ·{' '}
             {lastUpdatedAt === null ? '正在加载…' : `最后更新 ${formatClock(lastUpdatedAt)}`}
           </p>
         </div>
-        <Button variant="secondary" onClick={refresh} loading={refreshing}>
+        <Button variant="secondary" onClick={refreshAll} loading={refreshing}>
           刷新
         </Button>
       </header>
@@ -133,7 +159,7 @@ export function Dashboard() {
       ) : loadError && tasks.length === 0 ? (
         <div className="dash-error" role="alert">
           <p>{loadError}</p>
-          <Button onClick={refresh}>重试</Button>
+          <Button onClick={refreshAll}>重试</Button>
         </div>
       ) : (
         <>
@@ -146,26 +172,39 @@ export function Dashboard() {
           <KpiCards cluster={cluster} />
 
           <section className="dash-section" aria-labelledby="dash-nodes-title">
-            <h3 className="dash-section__title" id="dash-nodes-title">
-              节点
-            </h3>
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-nodes-title">
+                节点
+              </h3>
+              <p className="dash-section__hint">集群资源与实时占用</p>
+            </div>
             <NodeCards nodes={nodes} isAdmin={isAdmin} />
           </section>
 
           <section className="dash-section" aria-labelledby="dash-submit-title">
-            <h3 className="dash-section__title" id="dash-submit-title">
-              提交任务
-            </h3>
-            <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refresh} />
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-submit-title">
+                提交任务
+              </h3>
+              <p className="dash-section__hint">提交后会立即尝试调度；留空时长需手动完成</p>
+            </div>
+            <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refreshAll} />
           </section>
 
           <section className="dash-section" aria-labelledby="dash-tasks-title">
-            <h3 className="dash-section__title" id="dash-tasks-title">
-              任务
-            </h3>
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-tasks-title">
+                任务
+              </h3>
+              <p className="dash-section__hint">进行中实时刷新；历史支持搜索与排序</p>
+            </div>
             <TaskTable
               tasks={tasks}
+              counts={counts}
               isAdmin={isAdmin}
+              scope={dataScope}
+              onScopeChange={setScope}
+              historyRefreshKey={historyRefreshKey}
               pendingActions={pendingActions}
               onOpenTask={handleOpenTask}
               onAction={handleAction}
@@ -179,6 +218,31 @@ export function Dashboard() {
         refreshKey={detailRefreshKey}
         onClose={handleCloseDrawer}
       />
+
+      <Dialog
+        open={confirmCancel !== null}
+        title="取消任务"
+        onClose={() => setConfirmCancel(null)}
+      >
+        <p>
+          确定取消任务「{confirmCancel?.name}」吗？取消后无法恢复。
+        </p>
+        <div className="dash-confirm-actions">
+          <Button variant="secondary" onClick={() => setConfirmCancel(null)}>
+            返回
+          </Button>
+          <Button
+            className="dash-confirm-danger"
+            onClick={() => {
+              const task = confirmCancel
+              setConfirmCancel(null)
+              if (task) void performAction(task, 'cancel')
+            }}
+          >
+            确认取消
+          </Button>
+        </div>
+      </Dialog>
     </section>
   )
 }

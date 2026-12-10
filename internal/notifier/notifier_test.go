@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -95,7 +96,7 @@ func (b *syncBuffer) String() string {
 func TestCompositeNotifierPublishesOnceAndEmails(t *testing.T) {
 	hub := &recordingHub{}
 	sender := newRecordingSender()
-	notifier := NewCompositeNotifier(hub, sender, log.New(&syncBuffer{}, "", 0))
+	notifier := NewCompositeNotifier(hub, sender, slog.New(slog.NewTextHandler(&syncBuffer{}, nil)))
 
 	email := "alice@example.com"
 	finished := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
@@ -144,7 +145,7 @@ func TestCompositeNotifierPublishesOnceAndEmails(t *testing.T) {
 func TestCompositeNotifierSkipsEmailWhenDisabled(t *testing.T) {
 	hub := &recordingHub{}
 	sender := newRecordingSender()
-	notifier := NewCompositeNotifier(hub, sender, log.New(&syncBuffer{}, "", 0))
+	notifier := NewCompositeNotifier(hub, sender, slog.New(slog.NewTextHandler(&syncBuffer{}, nil)))
 
 	email := "alice@example.com"
 	task := domain.Task{ID: "task-1", OwnerID: "user-1", Name: "train", Status: domain.TaskCompleted}
@@ -164,7 +165,7 @@ func TestCompositeNotifierLogsEmailFailure(t *testing.T) {
 	buf := &syncBuffer{}
 	sender := newRecordingSender()
 	sender.err = errors.New("boom")
-	notifier := NewCompositeNotifier(nil, sender, log.New(buf, "", 0))
+	notifier := NewCompositeNotifier(nil, sender, slog.New(slog.NewTextHandler(buf, nil)))
 
 	email := "alice@example.com"
 	notifier.TaskCompleted(context.Background(), domain.Task{ID: "task-1", OwnerID: "u"}, domain.User{

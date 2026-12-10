@@ -671,6 +671,9 @@ func TestTaskAPISubmitIdempotencyKey(t *testing.T) {
 	}
 
 	resp, data = env.do(client, http.MethodGet, "/api/tasks", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("任务列表状态码 = %d，期望 200（body=%s）", resp.StatusCode, data)
+	}
 	var list struct {
 		Tasks []taskTestTask `json:"tasks"`
 	}

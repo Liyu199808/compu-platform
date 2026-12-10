@@ -120,19 +120,21 @@ curl -s http://localhost:8080/api/healthz
 - 调度：按 FIFO 顺序尝试；队头放不下时，后队只能使用总容量小于队头需求的节点（队头预留），避免“能跑的小任务被队头卡住”；Best-Fit 选择「放得下且空闲量最小」的节点；任务不跨节点拆分。
 - 提交幂等：客户端可为 `POST /api/tasks` 带 `Idempotency-Key`；同一次提交的重试只建一条任务，同名不同 key 仍可创建多条。
 - 执行模拟：不填时长 → 手动完成；填了时长 → 执行器到点自动完成，计时从 `started_at` 开始。
-- 多用户：`USER` / `ADMIN` 两级；普通用户只能看到和操作自己的任务，越权返回 `404`；管理员可查看全部任务、提交人、节点上的运行中任务名，并通过“管理”按钮只读查看所有用户邮箱。
+- 多用户：`USER` / `ADMIN` 两级；普通用户只能看到和操作自己的任务，越权返回 `404`；管理员可查看全部任务、提交人、节点上的运行中任务名，并通过“管理”按钮只读查看/搜索所有用户邮箱。
+- 操作安全：取消任务需要二次确认；完成任务保持一键操作。
 - 账户设置：普通用户可以在顶栏“账户”里设置自己的邮箱与邮件通知开关。
 - 实时更新：SSE 推送事件，前端重拉快照；断线或丢事件时由 10 秒轮询兜底。
 - 完成提醒：页面内 Toast + 提示音；页面不可见或窗口未聚焦时，可发送浏览器系统通知（需授权）；可选 SMTP 邮件，只发给任务创建者本人。
 - 任务详情：状态、时间、节点、GPU、失败原因与完整事件时间线。
-- 筛选与排序：状态标签页（默认“进行中”），按提交时间排序。
+- 筛选与排序：状态标签页（默认“进行中”）；终态/全部标签服务端分页，支持任务名/提交人搜索与按时间/GPU/节点排序；管理员可切换“我的任务/全部任务”。
+- 排队解释：QUEUED 任务显示全局队位、还差几张卡；被队头预留挡住时说明保留的节点。
 - 节点展示：≤8 个节点时展示全部卡片；更多时主页面显示概览 + 重点节点，全部节点在弹窗中查看（搜索/排序/分页）。
 
 ## 技术栈
 
 | 维度 | 选择 | 为什么 |
 | --- | --- | --- |
-| 后端 | Go 1.24 + Gin | 单二进制、并发模型清晰，与 Kubernetes 生态同语言 |
+| 后端 | Go 1.26 + Gin | 单二进制、并发模型清晰，与 Kubernetes 生态同语言 |
 | 存储 | SQLite（`modernc.org/sqlite`，纯 Go）+ WAL | 无 CGO、无需额外服务；可持久化并演示重启恢复 |
 | 前端 | React 19 + TypeScript + Vite + 手写 CSS | 单页应用，不需要路由库、状态库或 UI 框架 |
 | 认证 | 服务端 Session + HttpOnly Cookie + bcrypt | 可服务端强制下线；数据库只存 token 哈希 |
@@ -236,6 +238,12 @@ go test -race ./...
 # 前端：类型检查 + 生产构建
 cd web && pnpm install --frozen-lockfile && pnpm build
 
+# 前端纯函数测试（Vitest）
+make web-test
+
+# 前端主链路 E2E（Playwright；首次需 pnpm exec playwright install chromium）
+make web-e2e
+
 # 容器冒烟：独立项目与端口，校验 healthz、SPA、非 root、/data 可写
 cd deploy && ./smoke-test.sh
 
@@ -243,9 +251,9 @@ cd deploy && ./smoke-test.sh
 BASE_URL=http://localhost:8080 bash scripts/loadtest.sh
 ```
 
-后端测试使用真实 SQLite 与可注入时钟（`internal/clock`），覆盖调度、状态机、场景 1–6、并发提交、幂等、重启恢复、认证/CSRF/限流、SSE 过滤与通知。前端没有自动化测试，以 [`docs/manual-test.md`](docs/manual-test.md) 的手工清单替代。
+后端测试使用真实 SQLite 与可注入时钟（`internal/clock`），覆盖调度、状态机、场景 1–6、并发提交、幂等、重启恢复、认证/CSRF/限流、SSE 过滤与通知、邮件 SMTP、分页/搜索与安全中间件。前端用 Vitest 覆盖纯函数，用 Playwright 跑一条「注册→提交→自动完成→节点弹窗」主链路；完整手工清单见 [`docs/manual-test.md`](docs/manual-test.md)。
 
-CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `build + vet + test -race`，前端 `pnpm build`。
+CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `gofmt + vet + staticcheck + govulncheck + test -race + 覆盖率报告`，前端 `pnpm test + pnpm build`，并构建镜像后用 compose 跑冒烟。Playwright 不进 CI，本地 `make web-e2e` 运行。
 
 ## 已知限制
 
@@ -259,11 +267,10 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `bu
 | 执行是模拟 | 手动完成或按 `duration_sec` 到点完成，不运行真实负载；真实时长由 K8s Job 状态驱动 |
 | 无真实 GPU / K8s 部署 | 集群与节点是配置模拟；K8s 方案见 [`docs/kubernetes.md`](docs/kubernetes.md) |
 | 无 Web Push | 页面关闭后不保证收到通知；只提供页面内 Toast、提示音、浏览器系统通知和可选邮件 |
-| 邮件 best-effort | 发送失败只记日志、不重试，不影响任务与 API 响应；账户设置可改邮箱与开关；邮件只发给任务 owner |
+| 邮件 best-effort | 有界 worker/队列，队列满丢弃；发送失败只记日志、不重试，不影响任务与 API 响应；账户设置可改邮箱与开关；邮件只发给任务 owner |
 | 管理员面板只读 | 管理员可查看所有用户邮箱，但不能改邮箱/角色或重置密码 |
 | 无邮箱验证 / 找回密码 / OAuth | 注册即用，邮箱只用于通知 |
-| 限流为进程内 | 重启后重置；部署在反向代理后时，客户端 IP 可能都是代理地址 |
-| 前端无自动化测试 | 以手工验收清单替代 |
+| 限流为进程内 | 重启后重置；反向代理后需配置 `TRUSTED_PROXIES` 才能按真实客户端 IP 限流 |
 
 ## 目录结构
 

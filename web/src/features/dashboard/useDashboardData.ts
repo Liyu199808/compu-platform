@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getCluster,
+  getTaskSnapshot,
+  getTaskSummary,
   isUnauthorizedError,
   listNodes,
-  listTasks,
   toUserMessage,
 } from '../../lib/tasks'
-import type { Cluster, ClusterNode, Task } from '../../lib/tasks'
+import type { Cluster, ClusterNode, Task, TaskCounts, TaskScope } from '../../lib/tasks'
 import { isAbortError } from '../../lib/api'
 
 const POLL_INTERVAL_MS = 10_000
@@ -17,6 +18,7 @@ export interface DashboardData {
   tasks: Task[]
   nodes: ClusterNode[]
   cluster: Cluster | null
+  counts: TaskCounts | null
   loading: boolean
   refreshing: boolean
   /** 首次快照未成功时的错误（页面无数据可展示）。 */
@@ -32,10 +34,11 @@ export interface DashboardData {
  * 仪表盘快照：并行拉取 tasks / nodes / cluster，10s 轮询兜底（DESIGN §8.2）。
  * 单 AbortController + runId 保证请求不重叠且旧响应不覆盖新数据。
  */
-export function useDashboardData(): DashboardData {
+export function useDashboardData(scope: TaskScope): DashboardData {
   const [tasks, setTasks] = useState<Task[]>([])
   const [nodes, setNodes] = useState<ClusterNode[]>([])
   const [cluster, setCluster] = useState<Cluster | null>(null)
+  const [counts, setCounts] = useState<TaskCounts | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -61,16 +64,18 @@ export function useDashboardData(): DashboardData {
     }
 
     try {
-      const [nextTasks, nextNodes, nextCluster] = await Promise.all([
-        listTasks(undefined, controller.signal),
+      const [nextTasks, nextNodes, nextCluster, nextCounts] = await Promise.all([
+        getTaskSnapshot(scope, controller.signal),
         listNodes(controller.signal),
         getCluster(controller.signal),
+        getTaskSummary(scope, controller.signal),
       ])
       if (controller.signal.aborted || runId !== runIdRef.current || !mountedRef.current) return
 
       setTasks(nextTasks)
       setNodes(nextNodes)
       setCluster(nextCluster)
+      setCounts(nextCounts)
       setLoadError(null)
       setBackgroundError(null)
       setLastUpdatedAt(Date.now())
@@ -92,7 +97,7 @@ export function useDashboardData(): DashboardData {
         setRefreshing(false)
       }
     }
-  }, [])
+  }, [scope])
 
   useEffect(() => {
     mountedRef.current = true
@@ -130,6 +135,7 @@ export function useDashboardData(): DashboardData {
     tasks,
     nodes,
     cluster,
+    counts,
     loading,
     refreshing,
     loadError,

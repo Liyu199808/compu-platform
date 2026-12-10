@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"sort"
@@ -45,6 +46,70 @@ func authTestMustRegister(t *testing.T, svc *service.AuthService, username strin
 		t.Fatalf("注册 %q 失败：%v", username, err)
 	}
 	return result
+}
+
+type authenticateStub struct {
+	*store.DB
+	session domain.Session
+	sessErr error
+	userErr error
+}
+
+func (s *authenticateStub) SessionByTokenHash(context.Context, string) (domain.Session, error) {
+	return s.session, s.sessErr
+}
+
+func (s *authenticateStub) UserByID(context.Context, string) (domain.User, error) {
+	return domain.User{}, s.userErr
+}
+
+func TestAuthenticateFailureBranches(t *testing.T) {
+	db := testutil.NewTestStore(t)
+	cfg := &config.Config{BcryptCost: 4, SessionTTL: time.Hour}
+	clk := clock.NewFakeClock(authTestNow)
+
+	cases := []struct {
+		name    string
+		session domain.Session
+		sessErr error
+		userErr error
+		code    string
+	}{
+		{
+			name:    "会话过期",
+			session: domain.Session{UserID: "u1", ExpiresAt: authTestNow.Add(-time.Minute)},
+			code:    "UNAUTHORIZED",
+		},
+		{
+			name:    "用户不存在",
+			session: domain.Session{UserID: "u1", ExpiresAt: authTestNow.Add(time.Hour)},
+			userErr: sql.ErrNoRows,
+			code:    "UNAUTHORIZED",
+		},
+		{
+			name:    "会话查询失败",
+			sessErr: errors.New("boom"),
+			code:    "INTERNAL",
+		},
+		{
+			name:    "用户查询失败",
+			session: domain.Session{UserID: "u1", ExpiresAt: authTestNow.Add(time.Hour)},
+			userErr: errors.New("boom"),
+			code:    "INTERNAL",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &authenticateStub{DB: db, session: tc.session, sessErr: tc.sessErr, userErr: tc.userErr}
+			svc := service.NewAuthService(stub, cfg, clk)
+			_, err := svc.Authenticate(context.Background(), "token")
+			if err == nil {
+				t.Fatal("应返回错误")
+			}
+			authTestRequireDomainError(t, err, tc.code, map[string]int{"UNAUTHORIZED": 401, "INTERNAL": 500}[tc.code])
+		})
+	}
 }
 
 func authTestRequireDomainError(t *testing.T, err error, code string, status int) {

@@ -12,7 +12,7 @@
 | 维度 | 选择 | 一句话理由 |
 |---|---|---|
 | 运行形态 | **浏览器 Web 应用**，`docker compose up` 后访问 `http://localhost:8080` | 不是桌面 App、不是 CLI；一个容器同时托管 API、SSE 和前端静态页 |
-| 后端语言 | Go 1.24 | 与 K8s 生态同语言，并发模型能讲清楚，单二进制 |
+| 后端语言 | Go 1.26 | 与 K8s 生态同语言，并发模型能讲清楚，单二进制 |
 | HTTP 框架 | **Gin** | 路由组、JSON 绑定、中间件写法统一；用户选定 |
 | 数据库 | SQLite（`modernc.org/sqlite`，纯 Go、无 CGO）+ WAL | 可持久化、可演示重启恢复、面试官无需额外安装 |
 | 认证 | 服务端 Session + HttpOnly Cookie + bcrypt | 可服务端强制下线；token 只存哈希，DB 泄露也无法冒用 |
@@ -224,6 +224,17 @@ CREATE TABLE tasks (
 );
 CREATE INDEX idx_tasks_owner_status_created ON tasks(owner_id, status, created_at, id);
 CREATE INDEX idx_tasks_status_created ON tasks(status, created_at, id);
+-- 0003：历史分页与“最近终态”快照
+CREATE INDEX idx_tasks_created ON tasks(created_at DESC, id DESC);
+CREATE INDEX idx_tasks_owner_created ON tasks(owner_id, created_at DESC, id DESC);
+CREATE INDEX idx_tasks_terminal_finished
+  ON tasks(COALESCE(finished_at, created_at) DESC, id DESC)
+  WHERE status IN ('COMPLETED','CANCELED');
+CREATE INDEX idx_tasks_owner_terminal_finished
+  ON tasks(owner_id, COALESCE(finished_at, created_at) DESC, id DESC)
+  WHERE status IN ('COMPLETED','CANCELED');
+-- 不建 (node_name,status)：50 万行实测会让运行任务名查询从 30ms 变 70ms，
+-- 节点聚合只快约 10%；planner 已能用现有 status 索引/自动索引。
 
 CREATE TABLE task_events (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -434,7 +445,9 @@ CSRF：
 | GET | `/api/nodes` | 节点列表；普通用户只见占用数，管理员额外见 `running_tasks` 名称 |
 | GET | `/api/cluster` | 汇总：总量/已用/空闲/排队数/运行数 |
 | POST | `/api/tasks` | `{name, gpu_count, duration_sec?}` → 201；可选 `Idempotency-Key` 头，重放返回 200 |
-| GET | `/api/tasks` | 普通用户仅自己；管理员全部（含 `owner_username`）；支持 `?status=` |
+| GET | `/api/tasks` | 快照：全部 QUEUED/RUNNING + 最近 100 条终态；`?scope=mine\|all`（管理员） |
+| GET | `/api/tasks/history` | 历史分页：`status/q/limit/offset/sort/order/scope` → `{tasks,total,limit,offset}` |
+| GET | `/api/tasks/summary` | 各状态任务数：`{queued,running,completed,canceled,total}`；支持 `scope` |
 | GET | `/api/tasks/{id}` | 单个任务 + `events` 时间线；越权 404 |
 | POST | `/api/tasks/{id}/complete` | 幂等语义见 §4 |
 | POST | `/api/tasks/{id}/cancel` | 幂等语义见 §4 |
@@ -518,7 +531,11 @@ SSE 事件：
 ### 8.2 数据流
 
 - 首次加载 `GET /api/auth/me`；401 → 登录页。
-- 并行拉 `/api/tasks`、`/api/nodes`、`/api/cluster`。
+- 并行拉 `/api/tasks`（快照）、`/api/tasks/summary`、`/api/nodes`、`/api/cluster`。
+- 终态/全部标签按需请求 `/api/tasks/history`；进行中类标签在快照上做客户端过滤与排序。
+- 快照包含全部 active + 最近 100 条终态（按 `finished_at` 选取），保证完成提醒的 diff 不丢。
+- 管理员可切换“我的任务/全部任务”；普通用户始终只看自己。
+- QUEUED 任务附带 `queue_position/queue_reason/queue_reserved_nodes/queue_shortfall`，由调度器同一套 `PlanQueue` 计算。
 - 订阅 `EventSource('/api/events')`（同源自动带 cookie）；收到事件后**重新拉快照**，不做增量合并。
 - 每 10s 轮询兜底，处理 SSE 断线/丢事件。
 - 操作按钮请求期间禁用；失败 Toast 显示后端 `message`；401 统一跳登录。
@@ -544,7 +561,19 @@ SSE 事件：
 - **只通知任务 owner**：管理员完成他人任务时，邮件发给 owner；管理员不会收到他人任务的完成邮件。
 - SMTP 配置齐全才发送；未配置自动跳过；`SMTP_HOST=log` 时把邮件写入服务端日志（测试用）。
 - `SMTP_TLS` 支持 `auto|starttls|implicit|none`；真实服务商通常 587 STARTTLS 或 465 隐式 TLS。
-- 异步发送，超时 5s；失败只记日志，**不影响 API 响应**。
+- 异步发送：固定 worker（默认 4）+ 有界队列（默认 256）；队列满直接丢弃并记日志，单封超时 5s，失败只记日志，**不影响 API 响应**。
+- 关闭时先停止接收新任务，再在 5s 内排空队列；重启不补发历史邮件。
+
+### 8.5 可观测性
+
+- **request id**：每个响应带 `X-Request-ID`；客户端传入的合法值（8–64 位 URL 安全字符）会复用，否则服务端生成。错误体附带 `request_id`。
+- **结构化日志**：默认 JSON，`LOG_FORMAT=text` 可切。访问日志字段：`request_id/method/route/path/status/latency_ms/bytes/user_id/client_ip/error_code`；`route` 使用路由模板，避免高基数。
+- **Prometheus**：`METRICS_ADDR` 为空时关闭；开启后独立端口提供 `/metrics`，不复用主 API 鉴权。
+  - HTTP：`cp_http_requests_total`、`cp_http_request_duration_seconds`、`cp_http_in_flight`
+  - 任务：`cp_tasks_submitted_total`、`cp_tasks_completed_total`、`cp_tasks_canceled_total`、`cp_tasks_failed_total`
+  - 资源：`cp_queue_depth`、`cp_running_tasks`、`cp_gpu_used`、`cp_gpu_total`（抓取时读库）
+  - 调度/通知：`cp_scheduler_duration_seconds`、`cp_email_enqueued_total`、`cp_email_sent_total{result}`、`cp_email_dropped_total`、`cp_sse_connections`
+- 指标不包含 task id、user id 等高基数 label；SSE 只计请求数，不计入延迟直方图。
 - **最多一次**（不重试），文档写明；幂等依赖 CAS，重复完成不会发第二封。
 
 ---
@@ -564,13 +593,19 @@ SSE 事件：
 | 幂等 | 同上 | 重复完成/取消返回码与 GPU 占用 |
 | 恢复 | `internal/service/recovery_test.go` | 重开 DB：RUNNING 保留、QUEUED 被调度、到期任务补完成、session 保留 |
 | 通知 | `internal/service/notifier_test.go` | 每个完成任务恰好一次通知；取消不通知；重复完成不重发 |
+| 邮件 | `internal/notifier/smtp_test.go`、`pool_test.go` | fake SMTP（明文/STARTTLS/隐式 TLS/认证失败/超时）；队列满丢弃与关闭排空 |
+| 存储 | `internal/store/*_test.go` | 迁移/索引、查询计划、分页/搜索/排序、错误与非法数据分支 |
+| 中间件 | `internal/middleware/*_test.go` | request id、访问日志、安全头、请求体上限、可信代理、限流有界化 |
 | 执行器 | `internal/executor/executor_test.go` | FakeClock 驱动，不 sleep |
 | 时钟 | `internal/clock` | `Clock` 接口 + `FakeClock` |
-| 前端 | `docs/manual-test.md` | 手工验收清单 |
+| 前端纯函数 | `web/src/lib/*.test.ts` | Vitest：过滤/排序/搜索/进度/校验/节点汇总 |
+| 前端 E2E | `web/e2e/main-flow.spec.ts` | Playwright：注册→提交→自动完成→节点弹窗 |
+| 手工 | `docs/manual-test.md` | 全链路验收清单 |
 
 - bcrypt 测试成本通过 `BCRYPT_COST=4` 注入。
-- 覆盖率目标：`store`、`scheduler`、`service` ≥ 85%。
+- 覆盖率目标：`store`、`scheduler`、`service` ≥ 85%；跨包去重口径当前为 store 85.0% / service 86.0% / scheduler 96.7% / notifier 87.6%。CI 只报告、不阻断。
 - **`go test -race ./...` 必须通过。**
+- CI 还执行 `gofmt -l`、staticcheck、govulncheck、Docker 构建与 compose 冒烟；终端 E2E 本地执行，不进 PR 门禁。
 - 测试基建：`internal/testutil` 提供临时库、测试 Router、登录辅助，后续任务只读不改。
 - **任务完成定义**：`make check`（build + vet + 全量 test）通过，且本任务新增用例齐全；只跑自己包的测试视为假绿。测试随 `main` 累积，不重写；旧测试因行为变更失败时，在同一 PR 更新并说明原因。详见 `docs/TASKS.md` §4。
 

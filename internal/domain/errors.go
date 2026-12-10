@@ -34,6 +34,7 @@ var (
 	ErrUsernameTaken      = NewError(409, "USERNAME_TAKEN", "用户名已被占用")
 	ErrInvalidTransition  = NewError(409, "INVALID_TRANSITION", "当前状态不允许该操作")
 	// 提交幂等键：格式非法 400；同一 key 对应不同请求 409。
+	ErrInvalidQuery          = NewError(400, "INVALID_QUERY", "查询参数不合法")
 	ErrInvalidIdempotencyKey = NewError(400, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key 不合法")
 	ErrIdempotencyKeyReused  = NewError(409, "IDEMPOTENCY_KEY_REUSED", "同一幂等键对应了不同的请求")
 	ErrPayloadTooLarge       = NewError(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")

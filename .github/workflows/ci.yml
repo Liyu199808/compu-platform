@@ -25,7 +25,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          # 跟随 Go 1.26 的最新补丁版本，避免 stdlib 已知漏洞。
+          go-version: "1.26.x"
           cache: true
           cache-dependency-path: go.sum
 
@@ -35,11 +36,30 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Go fmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
       - name: Test (race)
         env:
           # -race 在 linux/amd64 上需要 cgo；ubuntu runner 自带 gcc。
           CGO_ENABLED: "1"
         run: go test -race ./...
+
+      - name: Coverage report
+        run: make coverage
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: error
 
   frontend:
     name: frontend
@@ -70,5 +90,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Test
+        run: pnpm test
+
       - name: Build
         run: pnpm build
+
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -f deploy/Dockerfile -t compu-platform:ci .
+
+      - name: Compose smoke
+        run: bash deploy/smoke-test.sh

@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/Liyu199808/compu-platform/internal/clock"
 	"github.com/Liyu199808/compu-platform/internal/domain"
+	"github.com/Liyu199808/compu-platform/internal/metrics"
+	"github.com/Liyu199808/compu-platform/internal/scheduler"
 	"github.com/Liyu199808/compu-platform/internal/store"
 
 	"github.com/google/uuid"
@@ -33,9 +35,15 @@ type TaskStore interface {
 	GetTask(ctx context.Context, id string) (store.TaskWithOwner, error)
 	ListTasksByOwner(ctx context.Context, ownerID string, status *domain.TaskStatus) ([]domain.Task, error)
 	ListAllTasks(ctx context.Context, status *domain.TaskStatus) ([]store.TaskWithOwner, error)
+	ListTasksSnapshot(ctx context.Context, ownerID *string, recent int) ([]store.TaskWithOwner, error)
+	ListTasksPage(ctx context.Context, query store.TaskPageQuery) ([]store.TaskWithOwner, int, error)
+	TaskStatusCounts(ctx context.Context, ownerID *string) (map[domain.TaskStatus]int, error)
 	ListEvents(ctx context.Context, taskID string) ([]store.TaskEventWithActor, error)
 	ListNodeUsage(ctx context.Context) ([]domain.NodeUsage, error)
 	ListRunningTaskNamesByNode(ctx context.Context) (map[string][]string, error)
+	ListQueued(ctx context.Context) ([]domain.Task, error)
+	FreeGPUsByNode(ctx context.Context) (map[string]int, error)
+	NodeTotalGPUs(ctx context.Context) (map[string]int, error)
 	ClusterStats(ctx context.Context) (store.ClusterSummary, error)
 	MaxNodeGPUs(ctx context.Context) (int, error)
 	ApplyTransition(ctx context.Context, tr domain.Transition) (bool, error)
@@ -48,17 +56,32 @@ type Scheduler interface {
 
 // TaskService 编排任务提交、状态转移、权限判断与查询。
 type TaskService struct {
-	store TaskStore
-	sched Scheduler
-	clk   clock.Clock
+	store   TaskStore
+	sched   Scheduler
+	clk     clock.Clock
+	metrics *metrics.Metrics
+}
+
+// TaskServiceOption 用于可选依赖注入。
+type TaskServiceOption func(*TaskService)
+
+// WithTaskMetrics 注入指标采集；nil 时全部为空操作。
+func WithTaskMetrics(m *metrics.Metrics) TaskServiceOption {
+	return func(s *TaskService) {
+		s.metrics = m
+	}
 }
 
 // NewTaskService 构造任务服务；sched 可为 nil（仅查询场景）。
-func NewTaskService(store TaskStore, sched Scheduler, clk clock.Clock) *TaskService {
+func NewTaskService(store TaskStore, sched Scheduler, clk clock.Clock, opts ...TaskServiceOption) *TaskService {
 	if clk == nil {
 		clk = clock.NewRealClock()
 	}
-	return &TaskService{store: store, sched: sched, clk: clk}
+	svc := &TaskService{store: store, sched: sched, clk: clk}
+	for _, opt := range opts {
+		opt(svc)
+	}
+	return svc
 }
 
 // SubmitInput 是提交任务的业务输入。
@@ -73,7 +96,50 @@ type TaskView struct {
 	Task          domain.Task
 	OwnerUsername string
 	Events        []store.TaskEventWithActor
+	Queue         *QueueView
 }
+
+// QueueView 描述一个 QUEUED 任务的队位与阻塞原因。
+type QueueView struct {
+	Position      int
+	Reason        string
+	ReservedNodes []string
+	Shortfall     int
+}
+
+// TaskCounts 是各状态任务数。
+type TaskCounts struct {
+	Queued    int
+	Running   int
+	Completed int
+	Canceled  int
+	Total     int
+}
+
+// HistoryQuery 是历史任务分页/搜索/排序查询。
+type HistoryQuery struct {
+	Filter string // ALL / ACTIVE / QUEUED / RUNNING / COMPLETED / CANCELED
+	Scope  string // all / mine；普通用户强制 mine
+	Search string
+	Limit  int
+	Offset int
+	Sort   string // created_at / gpu_count / node_name
+	Order  string // asc / desc
+}
+
+// TaskPage 是历史任务分页结果。
+type TaskPage struct {
+	Tasks  []TaskView
+	Total  int
+	Limit  int
+	Offset int
+}
+
+const (
+	taskSnapshotRecent = 100
+	taskSearchMaxRunes = 64
+	taskPageMaxLimit   = 200
+)
 
 // NodeView 是节点视图；RunningTasksVisible 为 true 时（管理员）才下发任务名。
 type NodeView struct {
@@ -168,6 +234,7 @@ func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.U
 		if err := s.store.CreateTask(ctx, task, event); err != nil {
 			return nil, false, fmt.Errorf("创建任务失败：%w", err)
 		}
+		s.metrics.TaskSubmitted()
 		s.runScheduler(ctx)
 		view, err := s.taskView(ctx, task.ID)
 		return view, false, err
@@ -183,6 +250,7 @@ func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.U
 		return nil, res.Replayed, err
 	}
 	if !res.Replayed {
+		s.metrics.TaskSubmitted()
 		s.runScheduler(ctx)
 	}
 	return view, res.Replayed, nil
@@ -241,6 +309,7 @@ func (s *TaskService) CompleteSystem(ctx context.Context, taskID string) error {
 			return fmt.Errorf("系统完成任务失败：%w", err)
 		}
 		if applied {
+			s.metrics.TaskCompleted()
 			s.runScheduler(ctx)
 			return nil
 		}
@@ -289,6 +358,7 @@ func (s *TaskService) FailSystem(ctx context.Context, taskID, reason string) err
 			return fmt.Errorf("系统失败回写任务失败：%w", err)
 		}
 		if applied {
+			s.metrics.TaskFailed()
 			s.runScheduler(ctx)
 			return nil
 		}
@@ -340,6 +410,241 @@ func (s *TaskService) List(ctx context.Context, actor *domain.User, status *doma
 		views = append(views, TaskView{Task: task, OwnerUsername: actor.Username})
 	}
 	return views, nil
+}
+
+// Snapshot 返回仪表盘快照：全部 active + 最近 100 条终态任务。
+// QUEUED 任务会附带全局队位与阻塞原因。
+func (s *TaskService) Snapshot(ctx context.Context, actor *domain.User, scope string) ([]TaskView, error) {
+	ownerID, err := resolveTaskScope(actor, scope)
+	if err != nil {
+		return nil, err
+	}
+
+	records, err := s.store.ListTasksSnapshot(ctx, ownerID, taskSnapshotRecent)
+	if err != nil {
+		return nil, fmt.Errorf("查询任务快照失败：%w", err)
+	}
+
+	views := make([]TaskView, 0, len(records))
+	for _, record := range records {
+		views = append(views, TaskView{Task: record.Task, OwnerUsername: record.OwnerUsername})
+	}
+	s.attachQueueInfo(ctx, views)
+	return views, nil
+}
+
+// History 返回历史任务分页；普通用户始终只看自己，管理员可用 scope 切换。
+func (s *TaskService) History(ctx context.Context, actor *domain.User, in HistoryQuery) (TaskPage, error) {
+	ownerID, err := resolveTaskScope(actor, in.Scope)
+	if err != nil {
+		return TaskPage{}, err
+	}
+
+	statuses, err := parseTaskFilter(in.Filter)
+	if err != nil {
+		return TaskPage{}, err
+	}
+
+	search := strings.TrimSpace(in.Search)
+	if utf8.RuneCountInString(search) > taskSearchMaxRunes {
+		return TaskPage{}, domain.ErrInvalidQuery
+	}
+
+	limit := in.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > taskPageMaxLimit {
+		return TaskPage{}, domain.ErrInvalidQuery
+	}
+	if in.Offset < 0 {
+		return TaskPage{}, domain.ErrInvalidQuery
+	}
+
+	sortKey, err := parseTaskSort(in.Sort)
+	if err != nil {
+		return TaskPage{}, err
+	}
+	descending, err := parseTaskOrder(in.Order)
+	if err != nil {
+		return TaskPage{}, err
+	}
+
+	records, total, err := s.store.ListTasksPage(ctx, store.TaskPageQuery{
+		OwnerID:     ownerID,
+		Statuses:    statuses,
+		Search:      search,
+		SearchOwner: actor.Role == domain.RoleAdmin && ownerID == nil,
+		Limit:       limit,
+		Offset:      in.Offset,
+		Sort:        sortKey,
+		Descending:  descending,
+	})
+	if err != nil {
+		return TaskPage{}, fmt.Errorf("查询历史任务失败：%w", err)
+	}
+
+	views := make([]TaskView, 0, len(records))
+	for _, record := range records {
+		views = append(views, TaskView{Task: record.Task, OwnerUsername: record.OwnerUsername})
+	}
+	// 「全部」等历史标签也可能包含 QUEUED 任务，补齐队位/原因；
+	// 没有排队任务时 attachQueueInfo 会立即返回，不产生额外查询。
+	s.attachQueueInfo(ctx, views)
+	return TaskPage{Tasks: views, Total: total, Limit: limit, Offset: in.Offset}, nil
+}
+
+// Summary 返回按 actor 范围统计的各状态任务数。
+func (s *TaskService) Summary(ctx context.Context, actor *domain.User, scope string) (TaskCounts, error) {
+	ownerID, err := resolveTaskScope(actor, scope)
+	if err != nil {
+		return TaskCounts{}, err
+	}
+
+	counts, err := s.store.TaskStatusCounts(ctx, ownerID)
+	if err != nil {
+		return TaskCounts{}, fmt.Errorf("统计任务状态失败：%w", err)
+	}
+	result := TaskCounts{
+		Queued:    counts[domain.TaskQueued],
+		Running:   counts[domain.TaskRunning],
+		Completed: counts[domain.TaskCompleted],
+		Canceled:  counts[domain.TaskCanceled],
+	}
+	result.Total = result.Queued + result.Running + result.Completed + result.Canceled
+	return result, nil
+}
+
+func resolveTaskScope(actor *domain.User, raw string) (*string, error) {
+	if actor == nil {
+		return nil, domain.ErrUnauthorized
+	}
+	if actor.Role != domain.RoleAdmin {
+		id := actor.ID
+		return &id, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "all":
+		return nil, nil
+	case "mine":
+		id := actor.ID
+		return &id, nil
+	default:
+		return nil, domain.ErrInvalidQuery
+	}
+}
+
+func parseTaskFilter(raw string) ([]domain.TaskStatus, error) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "ALL":
+		return nil, nil
+	case "ACTIVE":
+		return []domain.TaskStatus{domain.TaskQueued, domain.TaskRunning}, nil
+	case "QUEUED":
+		return []domain.TaskStatus{domain.TaskQueued}, nil
+	case "RUNNING":
+		return []domain.TaskStatus{domain.TaskRunning}, nil
+	case "COMPLETED":
+		return []domain.TaskStatus{domain.TaskCompleted}, nil
+	case "CANCELED":
+		return []domain.TaskStatus{domain.TaskCanceled}, nil
+	default:
+		return nil, domain.ErrInvalidQuery
+	}
+}
+
+func parseTaskSort(raw string) (store.TaskSort, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "created_at":
+		return store.TaskSortCreatedAt, nil
+	case "gpu_count":
+		return store.TaskSortGPUCount, nil
+	case "node_name":
+		return store.TaskSortNodeName, nil
+	default:
+		return "", domain.ErrInvalidQuery
+	}
+}
+
+func parseTaskOrder(raw string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "desc":
+		return true, nil
+	case "asc":
+		return false, nil
+	default:
+		return false, domain.ErrInvalidQuery
+	}
+}
+
+// attachQueueInfo 用调度器同一套规则解释 QUEUED 任务的队位与阻塞原因。
+// 队列解释失败只记录日志，不影响快照本身。
+func (s *TaskService) attachQueueInfo(ctx context.Context, views []TaskView) {
+	hasQueued := false
+	for i := range views {
+		if views[i].Task.Status == domain.TaskQueued {
+			hasQueued = true
+			break
+		}
+	}
+	if !hasQueued {
+		return
+	}
+
+	queued, err := s.store.ListQueued(ctx)
+	if err != nil {
+		slog.Error("查询排队任务失败，跳过排队信息", "error", err)
+		return
+	}
+	free, err := s.store.FreeGPUsByNode(ctx)
+	if err != nil {
+		slog.Error("查询节点空闲 GPU 失败，跳过排队信息", "error", err)
+		return
+	}
+	totals, err := s.store.NodeTotalGPUs(ctx)
+	if err != nil {
+		slog.Error("查询节点总容量失败，跳过排队信息", "error", err)
+		return
+	}
+
+	decisions := scheduler.PlanQueue(queued, free, totals)
+	byID := make(map[string]scheduler.Decision, len(decisions))
+	for _, decision := range decisions {
+		byID[decision.TaskID] = decision
+	}
+
+	for i := range views {
+		if views[i].Task.Status != domain.TaskQueued {
+			continue
+		}
+		decision, ok := byID[views[i].Task.ID]
+		if !ok {
+			continue
+		}
+		views[i].Queue = queueViewFromDecision(views[i].Task, decision)
+	}
+}
+
+func queueViewFromDecision(task domain.Task, decision scheduler.Decision) *QueueView {
+	view := &QueueView{
+		Position:      decision.Position,
+		ReservedNodes: decision.ReservedNodes,
+		Shortfall:     decision.Shortfall,
+	}
+
+	switch decision.BlockReason {
+	case scheduler.BlockReasonHeadReservation:
+		if len(decision.ReservedNodes) > 0 {
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先，%s 被保留",
+				decision.HeadGPUs, strings.Join(decision.ReservedNodes, "、"))
+		} else {
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先", decision.HeadGPUs)
+		}
+	case scheduler.BlockReasonCapacity:
+		available := max(task.GPUCount-decision.Shortfall, 0)
+		view.Reason = fmt.Sprintf("等待空闲 GPU：需要 %d张，当前最多可用 %d张", task.GPUCount, available)
+	}
+	return view
 }
 
 // Nodes 返回节点使用情况；普通用户不含任务名，管理员额外返回 RUNNING 任务名。
@@ -443,6 +748,11 @@ func (s *TaskService) userTransition(ctx context.Context, actor *domain.User, ta
 				continue
 			}
 
+			if op == opComplete {
+				s.metrics.TaskCompleted()
+			} else {
+				s.metrics.TaskCanceled()
+			}
 			s.runScheduler(ctx)
 			return s.taskView(ctx, taskID)
 		}
@@ -463,9 +773,12 @@ func (s *TaskService) runScheduler(ctx context.Context) {
 	if s.sched == nil {
 		return
 	}
-	if _, err := s.sched.RunOnce(ctx); err != nil {
+	start := time.Now()
+	_, err := s.sched.RunOnce(ctx)
+	s.metrics.ObserveScheduler(time.Since(start))
+	if err != nil {
 		// 业务写入已经成功；调度失败不应让客户端误以为提交失败。
-		log.Printf("调度器执行失败：%v", err)
+		slog.Error("调度器执行失败", "error", err)
 	}
 }
 
