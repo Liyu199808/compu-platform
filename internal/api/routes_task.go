@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,8 @@ func RegisterTaskRoutes(rg *gin.RouterGroup, deps *Deps) {
 
 	rg.POST("/tasks", requireAuth, csrf, handler.create)
 	rg.GET("/tasks", requireAuth, handler.list)
+	rg.GET("/tasks/history", requireAuth, handler.history)
+	rg.GET("/tasks/summary", requireAuth, handler.summary)
 	rg.GET("/tasks/:id", requireAuth, handler.get)
 	rg.POST("/tasks/:id/complete", requireAuth, csrf, handler.complete)
 	rg.POST("/tasks/:id/cancel", requireAuth, csrf, handler.cancel)
@@ -93,10 +96,30 @@ type taskResponse struct {
 	FinishedAt    *string             `json:"finished_at"`
 	FailReason    *string             `json:"fail_reason"`
 	Events        []taskEventResponse `json:"events,omitempty"`
+
+	QueuePosition      *int     `json:"queue_position,omitempty"`
+	QueueReason        *string  `json:"queue_reason,omitempty"`
+	QueueReservedNodes []string `json:"queue_reserved_nodes,omitempty"`
+	QueueShortfall     *int     `json:"queue_shortfall,omitempty"`
 }
 
 type tasksResponse struct {
 	Tasks []taskResponse `json:"tasks"`
+}
+
+type tasksPageResponse struct {
+	Tasks  []taskResponse `json:"tasks"`
+	Total  int            `json:"total"`
+	Limit  int            `json:"limit"`
+	Offset int            `json:"offset"`
+}
+
+type taskSummaryResponse struct {
+	Queued    int `json:"queued"`
+	Running   int `json:"running"`
+	Completed int `json:"completed"`
+	Canceled  int `json:"canceled"`
+	Total     int `json:"total"`
 }
 
 type nodeResponse struct {
@@ -158,30 +181,101 @@ func (h *taskHandler) create(c *gin.Context) {
 	c.JSON(http.StatusCreated, toTaskResponse(view, false))
 }
 
-// list 处理 GET /api/tasks。
+// list 处理 GET /api/tasks，返回 active + 最近终态的快照。
 func (h *taskHandler) list(c *gin.Context) {
 	user, ok := currentUserOrWrite(c)
 	if !ok {
 		return
 	}
 
-	var status *domain.TaskStatus
-	if raw := strings.TrimSpace(c.Query("status")); raw != "" {
-		value := domain.TaskStatus(raw)
-		status = &value
-	}
-
-	views, err := h.svc.List(c.Request.Context(), user, status)
+	views, err := h.svc.Snapshot(c.Request.Context(), user, c.Query("scope"))
 	if err != nil {
 		middleware.WriteError(c, err)
 		return
 	}
 
 	resp := tasksResponse{Tasks: make([]taskResponse, 0, len(views))}
-	for _, view := range views {
-		resp.Tasks = append(resp.Tasks, toTaskResponse(&view, false))
+	for i := range views {
+		resp.Tasks = append(resp.Tasks, toTaskResponse(&views[i], false))
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// history 处理 GET /api/tasks/history。
+func (h *taskHandler) history(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	limit, err := intQuery(c, "limit", 0)
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	offset, err := intQuery(c, "offset", 0)
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+
+	page, err := h.svc.History(c.Request.Context(), user, service.HistoryQuery{
+		Filter: c.DefaultQuery("status", "ALL"),
+		Scope:  c.Query("scope"),
+		Search: c.Query("q"),
+		Limit:  limit,
+		Offset: offset,
+		Sort:   c.Query("sort"),
+		Order:  c.Query("order"),
+	})
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+
+	resp := tasksPageResponse{
+		Tasks:  make([]taskResponse, 0, len(page.Tasks)),
+		Total:  page.Total,
+		Limit:  page.Limit,
+		Offset: page.Offset,
+	}
+	for i := range page.Tasks {
+		resp.Tasks = append(resp.Tasks, toTaskResponse(&page.Tasks[i], false))
+	}
+	c.JSON(http.StatusOK, resp)
+}
+
+// summary 处理 GET /api/tasks/summary。
+func (h *taskHandler) summary(c *gin.Context) {
+	user, ok := currentUserOrWrite(c)
+	if !ok {
+		return
+	}
+
+	counts, err := h.svc.Summary(c.Request.Context(), user, c.Query("scope"))
+	if err != nil {
+		middleware.WriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, taskSummaryResponse{
+		Queued:    counts.Queued,
+		Running:   counts.Running,
+		Completed: counts.Completed,
+		Canceled:  counts.Canceled,
+		Total:     counts.Total,
+	})
+}
+
+func intQuery(c *gin.Context, key string, fallback int) (int, error) {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, domain.ErrInvalidQuery
+	}
+	return value, nil
 }
 
 // get 处理 GET /api/tasks/:id。
@@ -302,6 +396,19 @@ func toTaskResponse(view *service.TaskView, includeEvents bool) taskResponse {
 		StartedAt:     formatAPITimePtr(view.Task.StartedAt),
 		FinishedAt:    formatAPITimePtr(view.Task.FinishedAt),
 		FailReason:    view.Task.FailReason,
+	}
+	if view.Queue != nil {
+		position := view.Queue.Position
+		shortfall := view.Queue.Shortfall
+		resp.QueuePosition = &position
+		resp.QueueShortfall = &shortfall
+		if view.Queue.Reason != "" {
+			reason := view.Queue.Reason
+			resp.QueueReason = &reason
+		}
+		if len(view.Queue.ReservedNodes) > 0 {
+			resp.QueueReservedNodes = view.Queue.ReservedNodes
+		}
 	}
 	if includeEvents {
 		events := make([]taskEventResponse, 0, len(view.Events))

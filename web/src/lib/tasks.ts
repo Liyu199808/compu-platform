@@ -7,6 +7,8 @@ export type TaskStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'CANCELED'
 export type TaskFilter = TaskStatus | 'ACTIVE' | 'ALL'
 export type SortDirection = 'desc' | 'asc'
 export type TaskAction = 'complete' | 'cancel'
+export type TaskScope = 'mine' | 'all'
+export type TaskSortKey = 'created_at' | 'gpu_count' | 'node_name'
 /** 与 components/Badge.tsx 的 BadgeTone 字面量保持一致（该类型未导出）。 */
 export type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
 
@@ -33,6 +35,39 @@ export interface Task {
   finished_at: string | null
   fail_reason: string | null
   events?: TaskEvent[]
+  /** 仅 QUEUED 任务下发：全局 FIFO 队位（1-based）。 */
+  queue_position?: number
+  /** 仅 QUEUED 任务下发：等待空闲 GPU / 等待队头等。 */
+  queue_reason?: string
+  /** 仅 QUEUED 任务下发：受保护的节点。 */
+  queue_reserved_nodes?: string[]
+  /** 仅 QUEUED 任务下发：距离可运行还差几张卡。 */
+  queue_shortfall?: number
+}
+
+export interface TaskCounts {
+  queued: number
+  running: number
+  completed: number
+  canceled: number
+  total: number
+}
+
+export interface TaskPage {
+  tasks: Task[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface TaskHistoryQuery {
+  status: TaskFilter
+  scope: TaskScope
+  q?: string
+  limit?: number
+  offset?: number
+  sort?: TaskSortKey
+  order?: SortDirection
 }
 
 /** 节点视图；命名避免与 DOM 的 Node 冲突。 */
@@ -98,11 +133,36 @@ const STATUS_TONES: Record<TaskStatus, StatusTone> = {
 
 // ---------- 任务接口（DESIGN §7.2） ----------
 
-export function listTasks(status?: TaskStatus, signal?: AbortSignal): Promise<Task[]> {
-  const query = status ? `?status=${encodeURIComponent(status)}` : ''
+/** 仪表盘快照：全部 active + 最近终态任务。 */
+export function getTaskSnapshot(scope: TaskScope, signal?: AbortSignal): Promise<Task[]> {
+  const query = `?scope=${encodeURIComponent(scope)}`
   return request<{ tasks: Task[] }>(`/api/tasks${query}` as const, { signal }).then(
     (body) => body.tasks ?? [],
   )
+}
+
+/** 各状态任务数；与快照使用同一 scope。 */
+export function getTaskSummary(scope: TaskScope, signal?: AbortSignal): Promise<TaskCounts> {
+  const query = `?scope=${encodeURIComponent(scope)}`
+  return request<TaskCounts>(`/api/tasks/summary${query}` as const, { signal })
+}
+
+/** 历史任务分页 + 搜索 + 排序。 */
+export function getTaskHistory(
+  query: TaskHistoryQuery,
+  signal?: AbortSignal,
+): Promise<TaskPage> {
+  const params = new URLSearchParams({
+    status: query.status,
+    scope: query.scope,
+  })
+  if (query.q?.trim()) params.set('q', query.q.trim())
+  if (query.limit !== undefined) params.set('limit', String(query.limit))
+  if (query.offset !== undefined) params.set('offset', String(query.offset))
+  if (query.sort) params.set('sort', query.sort)
+  if (query.order) params.set('order', query.order)
+
+  return request<TaskPage>(`/api/tasks/history?${params.toString()}` as const, { signal })
 }
 
 export function getTask(id: string, signal?: AbortSignal): Promise<Task> {
@@ -273,12 +333,73 @@ export function filterTasks(tasks: readonly Task[], filter: TaskFilter): Task[] 
 
 /** 默认 desc = 新任务在前（与后端 created_at DESC, id DESC 一致）。 */
 export function sortTasks(tasks: readonly Task[], direction: SortDirection): Task[] {
+  return sortTasksBy(tasks, { key: 'created_at', direction })
+}
+
+/** 按指定字段排序；同值回退到 created_at + id，保证稳定。 */
+export function sortTasksBy(
+  tasks: readonly Task[],
+  sort: { key: TaskSortKey; direction: SortDirection },
+): Task[] {
   const sorted = [...tasks]
   sorted.sort((left, right) => {
-    const diff = left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id)
-    return direction === 'desc' ? -diff : diff
+    let diff = 0
+    if (sort.key === 'gpu_count') {
+      diff = left.gpu_count - right.gpu_count
+    } else if (sort.key === 'node_name') {
+      diff = (left.node_name ?? '').localeCompare(right.node_name ?? '')
+    }
+    if (diff === 0) {
+      diff = left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id)
+    }
+    return sort.direction === 'desc' ? -diff : diff
   })
   return sorted
+}
+
+/** 任务名模糊搜索；管理员可同时匹配提交人。 */
+export function filterTasksBySearch(
+  tasks: readonly Task[],
+  query: string,
+  includeOwner = false,
+): Task[] {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return [...tasks]
+  return tasks.filter((task) => {
+    if (task.name.toLowerCase().includes(trimmed)) return true
+    return includeOwner && (task.owner_username ?? '').toLowerCase().includes(trimmed)
+  })
+}
+
+/** 终态/全部标签使用服务端历史分页；进行中类标签使用快照。 */
+export function isHistoryFilter(filter: TaskFilter): boolean {
+  return filter === 'COMPLETED' || filter === 'CANCELED' || filter === 'ALL'
+}
+
+export function countForFilter(counts: TaskCounts, filter: TaskFilter): number {
+  switch (filter) {
+    case 'ACTIVE':
+      return counts.queued + counts.running
+    case 'QUEUED':
+      return counts.queued
+    case 'RUNNING':
+      return counts.running
+    case 'COMPLETED':
+      return counts.completed
+    case 'CANCELED':
+      return counts.canceled
+    case 'ALL':
+      return counts.total
+  }
+}
+
+export function defaultSortDirection(key: TaskSortKey): SortDirection {
+  return key === 'node_name' ? 'asc' : 'desc'
+}
+
+export function queuePositionText(task: Task): string | null {
+  if (task.status !== 'QUEUED' || task.queue_position === undefined) return null
+  return `第 ${task.queue_position} 位`
 }
 
 export function maxNodeGpus(nodes: readonly ClusterNode[]): number {

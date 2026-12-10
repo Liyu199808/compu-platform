@@ -175,8 +175,8 @@ func TestStoreRecoveryPersistsTasksEventsNodesSessions(t *testing.T) {
 	// ---- 第一次重开：读持久化数据 ----
 	db2 := recoveryOpenStore(t, path)
 
-	if got := recoveryQueryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); got != 2 {
-		t.Fatalf("迁移记录数不匹配：got=%d, want=2", got)
+	if got := recoveryQueryInt(t, db2, `SELECT COUNT(*) FROM schema_migrations`); got != 3 {
+		t.Fatalf("迁移记录数不匹配：got=%d, want=3", got)
 	}
 	if got := queryStrings(t, db2, `SELECT name || ':' || total_gpus FROM nodes ORDER BY name`); len(got) != 2 ||
 		got[0] != "node-a:4" || got[1] != "node-b:2" {
