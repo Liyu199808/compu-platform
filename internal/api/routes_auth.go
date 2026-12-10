@@ -37,8 +37,8 @@ func RegisterAuthRoutes(rg *gin.RouterGroup, deps *Deps) {
 
 	auth := rg.Group("/auth")
 	// CSRF 在限流之前：跨站请求不消耗配额。
-	auth.POST("/register", csrf, middleware.RateLimit(middleware.NewRateLimiter(3, time.Minute, clk)), handler.register)
-	auth.POST("/login", csrf, middleware.RateLimit(middleware.NewRateLimiter(5, time.Minute, clk)), handler.login)
+	auth.POST("/register", csrf, middleware.RateLimit(middleware.NewRateLimiter(3, time.Minute, clk), cfg.TrustedProxies), handler.register)
+	auth.POST("/login", csrf, middleware.RateLimit(middleware.NewRateLimiter(5, time.Minute, clk), cfg.TrustedProxies), handler.login)
 	auth.POST("/logout", csrf, handler.logout)
 	auth.GET("/me", requireAuth, handler.me)
 	auth.PATCH("/me", csrf, requireAuth, handler.updateMe)
@@ -144,8 +144,7 @@ func (h *authHandler) listUsers(c *gin.Context) {
 
 func (h *authHandler) register(c *gin.Context) {
 	var req authRegisterRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.WriteError(c, domain.ErrInvalidJSON)
+	if !middleware.BindJSON(c, &req) {
 		return
 	}
 
@@ -166,8 +165,7 @@ func (h *authHandler) register(c *gin.Context) {
 
 func (h *authHandler) login(c *gin.Context) {
 	var req authLoginRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.WriteError(c, domain.ErrInvalidJSON)
+	if !middleware.BindJSON(c, &req) {
 		return
 	}
 
@@ -209,8 +207,7 @@ func (h *authHandler) updateMe(c *gin.Context) {
 	}
 
 	var req authUpdateMeRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		middleware.WriteError(c, domain.ErrInvalidJSON)
+	if !middleware.BindJSON(c, &req) {
 		return
 	}
 

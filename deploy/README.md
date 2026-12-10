@@ -66,6 +66,7 @@ Compose 会自动读取 `deploy/.env` 做变量插值；Shell 中已导出的同
 | `SESSION_TTL` | `168h` | 会话绝对有效期（Go duration） |
 | `BCRYPT_COST` | `12` | bcrypt 成本，测试可用 `4` |
 | `PUBLIC_ORIGIN` | 空 | 反向代理/跨源部署时填完整 Origin；同源访问留空 |
+| `TRUSTED_PROXIES` | 空 | 可信代理网段（逗号分隔 CIDR）；只有来自这些地址的请求才读取 `X-Forwarded-For` |
 | `SMTP_HOST` | 空 | 空 = 关闭邮件；`log` = 写入服务端日志；其他 = SMTP 主机 |
 | `SMTP_PORT` | `587` | SMTP 端口；587 通常 STARTTLS，465 通常隐式 TLS |
 | `SMTP_TLS` | `auto` | `auto` / `starttls` / `implicit` / `none`；`auto` 时 465 用 implicit，其他端口用 starttls |

@@ -78,3 +78,32 @@ func TestUnknownAPIRouteIsJSON404(t *testing.T) {
 		t.Fatalf("响应体不是统一 404：%q", body)
 	}
 }
+
+func TestRequestBodyLimit(t *testing.T) {
+	deps := newDeps(t)
+	srv, client := testutil.NewTestRouter(t, deps)
+
+	body := `{"username":"alice","password":"` + strings.Repeat("x", 1<<20) + `"}`
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/auth/login", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("构造请求失败：%v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("请求失败：%v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("超大请求体应返回 413：got=%d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("读取响应失败：%v", err)
+	}
+	if !strings.Contains(string(raw), `"code":"PAYLOAD_TOO_LARGE"`) {
+		t.Fatalf("错误码不符：%q", raw)
+	}
+}
