@@ -29,7 +29,15 @@ export function TopBar() {
   return (
     <>
       <header className="topbar">
-        <div className="topbar__brand">CompuPlatform</div>
+        <div className="topbar__brand">
+          <span className="topbar__mark" aria-hidden="true">
+            C
+          </span>
+          <span className="topbar__brand-text">
+            <strong>CompuPlatform</strong>
+            <small>GPU 调度控制台</small>
+          </span>
+        </div>
         <div className="topbar__actions">
           <span className="topbar__user">{user.username}</span>
           <Badge tone={isAdmin ? 'warning' : 'info'}>{isAdmin ? '管理员' : '普通用户'}</Badge>

@@ -138,10 +138,12 @@ export function Dashboard() {
     <section className="dashboard" aria-labelledby="dashboard-title">
       <header className="dash-header">
         <div>
-          <h2 className="panel__title" id="dashboard-title">
+          <p className="dash-eyebrow">Dashboard</p>
+          <h2 className="dash-title" id="dashboard-title">
             仪表盘
           </h2>
           <p className="dash-muted">
+            集群状态、排队与任务生命周期 ·{' '}
             {lastUpdatedAt === null ? '正在加载…' : `最后更新 ${formatClock(lastUpdatedAt)}`}
           </p>
         </div>
@@ -170,23 +172,32 @@ export function Dashboard() {
           <KpiCards cluster={cluster} />
 
           <section className="dash-section" aria-labelledby="dash-nodes-title">
-            <h3 className="dash-section__title" id="dash-nodes-title">
-              节点
-            </h3>
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-nodes-title">
+                节点
+              </h3>
+              <p className="dash-section__hint">集群资源与实时占用</p>
+            </div>
             <NodeCards nodes={nodes} isAdmin={isAdmin} />
           </section>
 
           <section className="dash-section" aria-labelledby="dash-submit-title">
-            <h3 className="dash-section__title" id="dash-submit-title">
-              提交任务
-            </h3>
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-submit-title">
+                提交任务
+              </h3>
+              <p className="dash-section__hint">提交后会立即尝试调度；留空时长需手动完成</p>
+            </div>
             <SubmitTaskForm maxGpus={maxGpus} onSubmitted={refreshAll} />
           </section>
 
           <section className="dash-section" aria-labelledby="dash-tasks-title">
-            <h3 className="dash-section__title" id="dash-tasks-title">
-              任务
-            </h3>
+            <div className="dash-section__head">
+              <h3 className="dash-section__title" id="dash-tasks-title">
+                任务
+              </h3>
+              <p className="dash-section__hint">进行中实时刷新；历史支持搜索与排序</p>
+            </div>
             <TaskTable
               tasks={tasks}
               counts={counts}

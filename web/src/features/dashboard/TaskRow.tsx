@@ -90,8 +90,8 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
         <div className="dash-actions">
           {canComplete(task.status) && (
             <Button
-              variant="primary"
-              className="dash-btn-sm"
+              variant="ghost"
+              className="dash-btn-sm dash-action dash-action--complete"
               loading={pendingAction === 'complete'}
               disabled={busy}
               onClick={() => onAction(task, 'complete')}
@@ -102,8 +102,8 @@ export function TaskRow({ task, isAdmin, now, pendingAction, onOpen, onAction }:
           )}
           {canCancel(task.status) && (
             <Button
-              variant="secondary"
-              className="dash-btn-sm"
+              variant="ghost"
+              className="dash-btn-sm dash-action dash-action--cancel"
               loading={pendingAction === 'cancel'}
               disabled={busy}
               onClick={() => onAction(task, 'cancel')}

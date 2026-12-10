@@ -26,11 +26,23 @@ function NodeCard({
   showTasks: boolean
 }) {
   const ratio = nodeUsageRatio(node)
+  const status =
+    ratio >= 1
+      ? { key: 'full', label: '满载' }
+      : node.used_gpus > 0
+        ? { key: 'partial', label: '部分占用' }
+        : { key: 'idle', label: '空闲' }
+
   return (
-    <article className="dash-card dash-node-card">
+    <article className={`dash-card dash-node-card dash-node-card--${status.key}`}>
       <div className="dash-node-card__head">
-        <h4 className="dash-node-card__name">{node.name}</h4>
-        <span className="dash-muted">{node.free_gpus} 空闲</span>
+        <div className="dash-node-card__identity">
+          <span className={`dash-node-card__dot dash-node-card__dot--${status.key}`} />
+          <h4 className="dash-node-card__name">{node.name}</h4>
+        </div>
+        <span className={`dash-node-card__status dash-node-card__status--${status.key}`}>
+          {status.label}
+        </span>
       </div>
       <ProgressBar
         value={ratio}
@@ -39,7 +51,8 @@ function NodeCard({
         showText
       />
       <p className="dash-node-card__meta">
-        已用 {node.used_gpus} / 总量 {node.total_gpus} · 运行中 {node.running_task_cnt} 个任务
+        已用 {node.used_gpus} / {node.total_gpus} · 空闲 {node.free_gpus} · 运行中{' '}
+        {node.running_task_cnt} 个任务
       </p>
       {isAdmin && showTasks && (
         <div className="dash-node-card__tasks">

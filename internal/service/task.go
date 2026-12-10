@@ -488,6 +488,9 @@ func (s *TaskService) History(ctx context.Context, actor *domain.User, in Histor
 	for _, record := range records {
 		views = append(views, TaskView{Task: record.Task, OwnerUsername: record.OwnerUsername})
 	}
+	// 「全部」等历史标签也可能包含 QUEUED 任务，补齐队位/原因；
+	// 没有排队任务时 attachQueueInfo 会立即返回，不产生额外查询。
+	s.attachQueueInfo(ctx, views)
 	return TaskPage{Tasks: views, Total: total, Limit: limit, Offset: in.Offset}, nil
 }
 
@@ -632,14 +635,14 @@ func queueViewFromDecision(task domain.Task, decision scheduler.Decision) *Queue
 	switch decision.BlockReason {
 	case scheduler.BlockReasonHeadReservation:
 		if len(decision.ReservedNodes) > 0 {
-			view.Reason = fmt.Sprintf("等待队头：%d 卡任务优先，%s 被保留",
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先，%s 被保留",
 				decision.HeadGPUs, strings.Join(decision.ReservedNodes, "、"))
 		} else {
-			view.Reason = fmt.Sprintf("等待队头：%d 卡任务优先", decision.HeadGPUs)
+			view.Reason = fmt.Sprintf("等待队头：%d卡任务优先", decision.HeadGPUs)
 		}
 	case scheduler.BlockReasonCapacity:
 		available := max(task.GPUCount-decision.Shortfall, 0)
-		view.Reason = fmt.Sprintf("等待空闲 GPU：需要 %d 张，当前最多可用 %d 张", task.GPUCount, available)
+		view.Reason = fmt.Sprintf("等待空闲 GPU：需要 %d张，当前最多可用 %d张", task.GPUCount, available)
 	}
 	return view
 }
