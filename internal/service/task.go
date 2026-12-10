@@ -488,6 +488,9 @@ func (s *TaskService) History(ctx context.Context, actor *domain.User, in Histor
 	for _, record := range records {
 		views = append(views, TaskView{Task: record.Task, OwnerUsername: record.OwnerUsername})
 	}
+	// 「全部」等历史标签也可能包含 QUEUED 任务，补齐队位/原因；
+	// 没有排队任务时 attachQueueInfo 会立即返回，不产生额外查询。
+	s.attachQueueInfo(ctx, views)
 	return TaskPage{Tasks: views, Total: total, Limit: limit, Offset: in.Offset}, nil
 }
 

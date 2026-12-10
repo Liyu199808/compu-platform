@@ -160,6 +160,35 @@ func TestHistoryFiltersSearchAndScope(t *testing.T) {
 	}
 }
 
+func TestHistoryIncludesQueueInfo(t *testing.T) {
+	env := newTaskEnv(t)
+	alice := env.newUser("alice", domain.RoleUser)
+
+	env.mustSubmit(alice, "run-a", 4)
+	env.mustSubmit(alice, "run-b", 2)
+	env.mustSubmit(alice, "queued-1", 1)
+
+	page, err := env.svc.History(env.ctx, alice, service.HistoryQuery{Filter: "ALL"})
+	if err != nil {
+		t.Fatalf("History 失败：%v", err)
+	}
+	var queued *service.TaskView
+	for i := range page.Tasks {
+		if page.Tasks[i].Task.Status == domain.TaskQueued {
+			queued = &page.Tasks[i]
+		}
+	}
+	if queued == nil {
+		t.Fatal("历史列表应包含 QUEUED 任务")
+	}
+	if queued.Queue == nil {
+		t.Fatal("历史列表中的 QUEUED 任务应带排队信息")
+	}
+	if !strings.Contains(queued.Queue.Reason, "等待空闲 GPU") {
+		t.Fatalf("排队原因 = %q", queued.Queue.Reason)
+	}
+}
+
 func TestHistoryPaginationAndInvalidQuery(t *testing.T) {
 	env := newTaskEnv(t)
 	alice := env.newUser("alice", domain.RoleUser)
