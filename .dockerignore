@@ -19,6 +19,6 @@ web/dist
 .env
 **/.env*
 
-# 文档与题目文件不参与镜像构建
+# 文档与本地需求文件不参与镜像构建
 docs
 require_docx.md

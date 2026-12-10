@@ -418,7 +418,7 @@ go test ./internal/service ./internal/api -race -v
 ```
 
 **测试**
-- 题目场景 1–6（命名 `TestRequirementScenario_*`）；
+- 核心场景 1–6（命名 `TestRequirementScenario_*`）；
 - 8 种状态×操作组合的返回码；
 - 跨用户读取/操作 404；管理员可操作；
 - 普通用户节点视图不含他人任务名；
@@ -571,7 +571,7 @@ docker compose down
 1. README 第一屏：项目是什么、运行形态（浏览器）、Docker 前置条件、三条命令启动、访问地址、管理员邀请码配置。
 2. 架构图、技术选型与理由、API 摘要、测试方法、已知限制、7 天完成情况。
 3. `ai-usage.md`：按 DESIGN §12 的 5 个具体否决案例展开。
-4. `walkthrough.md`：逐文件讲解提纲（面试前自测）。
+4. `walkthrough.md`：逐文件讲解提纲（自测）。
 5. `manual-test.md`：手工验收清单（登录、隔离、调度、通知）。
 6. 截图：登录、仪表盘（含排队）、详情抽屉、管理员视图。
 
