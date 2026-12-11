@@ -86,7 +86,7 @@ Docker 路径不需要本机安装 Go 或 Node。macOS 上如何启动 Docker De
 
 ```bash
 git clone https://github.com/Liyu199808/compu-platform.git && cd compu-platform/deploy
-cp .env.example .env     # 首次注册管理员时，编辑 ADMIN_INVITE_CODE
+cp .env.example .env     # 首次注册管理员时，编辑 ADMIN_INVITE_CODE。 # 要使用邮件通知功能，也要设置好 SMTP字段
 docker compose up --build -d
 ```
 
@@ -266,6 +266,7 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：后端 `go
 
 | 文档 | 内容 |
 | --- | --- |
+| [`docs/SUMMARY.md`](docs/SUMMARY.md) | 实现总结：需求覆盖、主方向、技术取舍、验证与遗留事项 |
 | [`docs/DESIGN.md`](docs/DESIGN.md) | 设计决策：架构、数据模型、状态机、调度、并发、API、测试策略 |
 | [`docs/architecture.md`](docs/architecture.md) | 架构/模块/时序图，以及 CAS（条件 UPDATE）在 SQLite 中的位置与调用点 |
 | [`docs/kubernetes.md`](docs/kubernetes.md) | 任务到 K8s Job 的映射、device-plugin、informer 状态回写与迁移路径 |
