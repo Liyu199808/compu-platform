@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -23,6 +25,11 @@ const (
 	sseHeartbeatInterval = 20 * time.Second
 	// sseWriteTimeout 防止慢客户端永久阻塞 handler goroutine。
 	sseWriteTimeout = 5 * time.Second
+	// sseSessionRecheckInterval 定期复核会话；覆盖 session 过期或服务端直接删除。
+	// 登出则由 auth handler 的 CloseSession 立即断开。
+	sseSessionRecheckInterval = 30 * time.Second
+	// sseSessionRecheckTimeout 是单次会话复核读库的上限。
+	sseSessionRecheckTimeout = 5 * time.Second
 )
 
 // RegisterEventRoutes 注册 SSE 事件路由（T6）。
@@ -49,10 +56,10 @@ func RegisterEventRoutes(rg *gin.RouterGroup, deps *Deps) {
 		hub = eventhub.NewHub()
 	}
 
-	rg.GET("/events", middleware.RequireAuth(authSvc), sseHandler(hub, deps.Metrics))
+	rg.GET("/events", middleware.RequireAuth(authSvc), sseHandler(hub, deps.Metrics, authSvc))
 }
 
-func sseHandler(hub *eventhub.Hub, m *metrics.Metrics) gin.HandlerFunc {
+func sseHandler(hub *eventhub.Hub, m *metrics.Metrics, auth middleware.Authenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		user, ok := middleware.CurrentUser(c)
 		if !ok || user == nil {
@@ -60,11 +67,18 @@ func sseHandler(hub *eventhub.Hub, m *metrics.Metrics) gin.HandlerFunc {
 			return
 		}
 
+		// 按会话建立订阅：登出时可按 token 哈希立即断开；
+		// 同时执行 per-user 连接上限，避免单个账号耗尽 goroutine/fd。
+		rawToken, _ := c.Cookie(middleware.SessionCookieName)
+		sub, ok := hub.SubscribeSession(user.ID, user.Role, middleware.SessionTokenHash(rawToken))
+		if !ok {
+			middleware.WriteError(c, domain.ErrTooManyConnections)
+			return
+		}
+		defer sub.Close()
+
 		m.SSEConnection(1)
 		defer m.SSEConnection(-1)
-
-		sub := hub.Subscribe(user.ID, user.Role)
-		defer sub.Close()
 
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")
@@ -80,10 +94,18 @@ func sseHandler(hub *eventhub.Hub, m *metrics.Metrics) gin.HandlerFunc {
 		ticker := time.NewTicker(sseHeartbeatInterval)
 		defer ticker.Stop()
 
+		// 定期复核会话，覆盖“过期或被服务端直接删除”的静默失效。
+		authTicker := time.NewTicker(sseSessionRecheckInterval)
+		defer authTicker.Stop()
+
 		for {
 			select {
 			case <-c.Request.Context().Done():
 				return
+			case <-authTicker.C:
+				if !sseSessionStillValid(c, auth, rawToken) {
+					return
+				}
 			case ev, ok := <-sub.Events():
 				if !ok {
 					// hub 断开（慢消费者或服务关闭）。
@@ -104,6 +126,25 @@ func sseHandler(hub *eventhub.Hub, m *metrics.Metrics) gin.HandlerFunc {
 			}
 		}
 	}
+}
+
+// sseSessionStillValid 复核 token；只有确认“未授权”才断开，
+// 瞬时数据库错误时保持连接，下一轮再试。
+func sseSessionStillValid(c *gin.Context, auth middleware.Authenticator, rawToken string) bool {
+	if auth == nil {
+		return true
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), sseSessionRecheckTimeout)
+	defer cancel()
+
+	if _, err := auth.Authenticate(ctx, rawToken); err != nil {
+		if errors.Is(err, domain.ErrUnauthorized) {
+			return false
+		}
+		slog.Warn("SSE 会话复核失败，保持连接", "error", err)
+	}
+	return true
 }
 
 // encodeSSEEvent 生成命名事件帧；json.Marshal 输出单行，避免 data 被换行截断。

@@ -39,5 +39,6 @@ var (
 	ErrIdempotencyKeyReused  = NewError(409, "IDEMPOTENCY_KEY_REUSED", "同一幂等键对应了不同的请求")
 	ErrPayloadTooLarge       = NewError(413, "PAYLOAD_TOO_LARGE", "请求体超过大小限制")
 	ErrRateLimited           = NewError(429, "RATE_LIMITED", "请求过于频繁")
+	ErrTooManyConnections    = NewError(429, "TOO_MANY_CONNECTIONS", "实时连接数过多，请关闭其他页面后重试")
 	ErrInternal              = NewError(500, "INTERNAL", "服务器内部错误")
 )

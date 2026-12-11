@@ -25,6 +25,9 @@ import (
 const (
 	taskNameMaxRunes = 64
 	taskDurationMax  = 86400
+	// schedulingTimeout 是一次“提交后调度”的上限。
+	// 调度必须与请求生命周期解耦：任务已经提交，客户端断开不能阻止它被调度。
+	schedulingTimeout = 10 * time.Second
 )
 
 // TaskStore 是任务服务所需的最小数据访问契约（接口隔离）。
@@ -245,15 +248,14 @@ func (s *TaskService) SubmitWithIdempotency(ctx context.Context, owner *domain.U
 	if err != nil {
 		return nil, false, err
 	}
-	view, err := s.taskView(ctx, res.TaskID)
-	if err != nil {
-		return nil, res.Replayed, err
-	}
 	if !res.Replayed {
 		s.metrics.TaskSubmitted()
-		s.runScheduler(ctx)
 	}
-	return view, res.Replayed, nil
+	// 重放也要尝试调度：首次请求可能在“已提交、尚未调度”的窗口内失败
+	// （客户端断开、调度器瞬时错误）。RunOnce 幂等，重复调用安全。
+	s.runScheduler(ctx)
+	view, err := s.taskView(ctx, res.TaskID)
+	return view, res.Replayed, err
 }
 
 // taskRequestHash 规范化提交字段，用于识别“同 key 不同请求”。
@@ -773,8 +775,15 @@ func (s *TaskService) runScheduler(ctx context.Context) {
 	if s.sched == nil {
 		return
 	}
+
+	// 状态转移已经提交；调度是“提交后副作用”，不能因为客户端断开而跳过。
+	// 否则任务会永远停在 QUEUED，直到下一次生命周期事件或重启。
+	// executor 的周期 reconcile 会兜底重试失败/被跳过的调度。
+	schedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), schedulingTimeout)
+	defer cancel()
+
 	start := time.Now()
-	_, err := s.sched.RunOnce(ctx)
+	_, err := s.sched.RunOnce(schedCtx)
 	s.metrics.ObserveScheduler(time.Since(start))
 	if err != nil {
 		// 业务写入已经成功；调度失败不应让客户端误以为提交失败。

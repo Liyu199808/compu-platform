@@ -208,7 +208,9 @@ func newTaskRuntimeWithNotifier(db *store.DB, clk clock.Clock, hub *eventhub.Hub
 
 	execCtx, stopExecutor := context.WithCancel(context.Background())
 	execDone := make(chan struct{})
-	exec := executor.New(db, svc.CompleteSystem, clk)
+	// executor 每轮 tick 顺带执行一次调度兜底：提交/完成/取消后的同步调度
+	// 可能因客户端断开或瞬时错误失败，这里保证 QUEUED 任务最终会被调度。
+	exec := executor.New(db, svc.CompleteSystem, clk, executor.WithScheduler(sched.RunOnce))
 	go func() {
 		defer close(execDone)
 		exec.Run(execCtx)
