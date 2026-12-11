@@ -251,7 +251,7 @@ func taskTestFindTask(t *testing.T, tasks []taskTestTask, id string) taskTestTas
 	return taskTestTask{}
 }
 
-// TestTaskAPIScenario 验证题目场景 1–4 的 HTTP 全链路。
+// TestTaskAPIScenario 验证核心场景 1–4 的 HTTP 全链路。
 func TestTaskAPIScenario(t *testing.T) {
 	env := newTaskTestEnv(t)
 	client := env.newClient()
